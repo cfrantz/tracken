@@ -12,6 +12,13 @@ rustysynth.workspace = true
 rtrb.workspace = true
 arc-swap.workspace = true
 
+[dev-dependencies]
+indexmap.workspace = true
+
 [[example]]
 name = "spike_tone"
 path = "examples/spike_tone.rs"
+
+[[example]]
+name = "play_demo"
+path = "examples/play_demo.rs"

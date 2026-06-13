@@ -63,6 +63,38 @@ impl MusicalDuration {
     }
 }
 
+impl MusicalTime {
+    /// This position as a floating-point number of quarter notes.
+    pub fn as_quarters_f64(self) -> f64 {
+        ratio_f64(self.0)
+    }
+}
+
+impl MusicalDuration {
+    /// This duration as a floating-point number of quarter notes.
+    pub fn as_quarters_f64(self) -> f64 {
+        ratio_f64(self.0)
+    }
+}
+
+impl std::ops::Add for MusicalTime {
+    type Output = MusicalTime;
+    fn add(self, rhs: MusicalTime) -> MusicalTime {
+        MusicalTime(self.0 + rhs.0)
+    }
+}
+
+impl std::ops::Add<MusicalDuration> for MusicalTime {
+    type Output = MusicalTime;
+    fn add(self, rhs: MusicalDuration) -> MusicalTime {
+        MusicalTime(self.0 + rhs.0)
+    }
+}
+
+fn ratio_f64(r: Rational64) -> f64 {
+    *r.numer() as f64 / *r.denom() as f64
+}
+
 fn ticks_of(quarters: Rational64, ppq: Ppq) -> i64 {
     let t = quarters * Rational64::from_integer(ppq.0 as i64);
     // round half away from zero

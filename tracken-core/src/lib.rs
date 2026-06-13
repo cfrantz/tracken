@@ -8,11 +8,13 @@ pub mod arrangement;
 pub mod backend;
 pub mod clip;
 pub mod command;
+pub mod compile;
 pub mod composition;
 pub mod ids;
 pub mod instrument;
 pub mod note;
 pub mod occupancy;
+pub mod perf;
 pub mod pitch;
 pub mod staff;
 pub mod tempo;
@@ -23,7 +25,9 @@ pub use arrangement::{Arrangement, PartBinding, Placement};
 pub use backend::{Backend, BackendKind};
 pub use clip::{Clip, DefaultBind, MeterMap, MeterPoint, Part, PartKind};
 pub use command::{Command, History};
+pub use compile::{compile, lower_note, seconds_at};
 pub use composition::{Composition, ProjectMeta};
+pub use perf::{PerfEvent, PerfMsg, Performance};
 pub use ids::{
     ArticulationId, BackendId, ClipId, IdGen, InstrumentId, NoteId, PartId, PlacementId, TrackId,
     VoiceId,

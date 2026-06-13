@@ -1919,6 +1919,7 @@ version = "0.0.0"
 dependencies = [
  "arc-swap",
  "cpal",
+ "indexmap",
  "rtrb",
  "rustysynth",
  "tracken-core",
