@@ -12,10 +12,12 @@ pub mod compile;
 pub mod composition;
 pub mod ids;
 pub mod instrument;
+pub mod layout;
 pub mod note;
 pub mod occupancy;
 pub mod perf;
 pub mod pitch;
+pub mod smufl;
 pub mod staff;
 pub mod tempo;
 pub mod timing;
@@ -33,7 +35,12 @@ pub use ids::{
     VoiceId,
 };
 pub use instrument::{Articulation, ArticulationTrigger, Instrument, MidiArticulation};
+pub use layout::{
+    layout_clip, layout_staff, FontMetrics, GlyphInstance, HitRect, Layout, LedgerLine, PlacedStaff,
+    StaffLayout, StemLine,
+};
 pub use note::{Dynamic, Element, Marking, Note, Rest};
+pub use smufl::Glyph;
 pub use occupancy::{assign, Block, BlockKind, VoiceAssignment};
 pub use pitch::{Pitch, Step};
 pub use staff::{Clef, KeySignature, MidiMessage, Staff, StaffEvent, StaffEventKind, Voice};

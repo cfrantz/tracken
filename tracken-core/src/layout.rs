@@ -1,0 +1,503 @@
+//! The notation layout engine: turn a clip into positioned glyphs, staff lines,
+//! stems, ledger lines, and a hit-test map. Pure and GUI-free, so it is
+//! golden-testable; the renderer just walks the output.
+//!
+//! All coordinates are in **staff spaces**, the SMuFL design unit (the renderer
+//! scales by a chosen pixels-per-space). Within a staff, `y = 0` is the top staff
+//! line and `y` increases downward; the five lines sit at `y = 0..=4`. Glyph
+//! positions are the SMuFL glyph *origin* (the renderer applies the baseline
+//! offset, exactly as the Phase-0 spike did).
+//!
+//! Engraving is intentionally pragmatic: proportional (time-based) horizontal
+//! spacing, flags rather than beams, noteheads stacked for chords. Beaming and
+//! optical spacing are later polish.
+
+use num_rational::Rational64;
+
+use crate::clip::Clip;
+use crate::ids::NoteId;
+use crate::note::Element;
+use crate::pitch::Pitch;
+use crate::smufl::Glyph;
+use crate::staff::{Clef, Staff, Voice};
+use crate::timing::MusicalDuration;
+
+// Layout constants (staff spaces).
+const QUARTER_WIDTH: f32 = 3.0; // horizontal space per quarter note
+const NOTES_START: f32 = 4.0; // x where note content begins (after the clef)
+const STEM_LENGTH: f32 = 3.5;
+const STAFF_HEIGHT: f32 = 4.0; // 4 spaces between the 5 lines
+const STAFF_GAP: f32 = 6.0; // vertical gap between staves
+const LEDGER_EXT: f32 = 0.3; // ledger overhang each side of a notehead
+const ACCIDENTAL_GAP: f32 = 0.25;
+const DOT_GAP: f32 = 0.3;
+
+/// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
+/// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub notehead_black_w: f32,
+    pub notehead_half_w: f32,
+    pub notehead_whole_w: f32,
+    pub accidental_w: f32,
+    pub stem_thickness: f32,
+    pub staff_line_thickness: f32,
+}
+
+impl Default for FontMetrics {
+    fn default() -> Self {
+        FontMetrics {
+            notehead_black_w: 1.18,
+            notehead_half_w: 1.18,
+            notehead_whole_w: 1.68,
+            accidental_w: 0.9,
+            stem_thickness: 0.12,
+            staff_line_thickness: 0.11,
+        }
+    }
+}
+
+impl FontMetrics {
+    /// Read engraving defaults and glyph bounding boxes from SMuFL font metadata
+    /// (e.g. `Leland.json`), falling back to defaults for anything missing.
+    pub fn from_smufl_json(json: &str) -> Self {
+        let mut m = FontMetrics::default();
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            return m;
+        };
+        if let Some(ed) = v.get("engravingDefaults") {
+            if let Some(x) = ed.get("staffLineThickness").and_then(|x| x.as_f64()) {
+                m.staff_line_thickness = x as f32;
+            }
+            if let Some(x) = ed.get("stemThickness").and_then(|x| x.as_f64()) {
+                m.stem_thickness = x as f32;
+            }
+        }
+        let width = |name: &str| -> Option<f32> {
+            let b = v.get("glyphBBoxes")?.get(name)?;
+            let ne = b.get("bBoxNE")?.as_array()?;
+            let sw = b.get("bBoxSW")?.as_array()?;
+            Some((ne[0].as_f64()? - sw[0].as_f64()?) as f32)
+        };
+        if let Some(w) = width("noteheadBlack") {
+            m.notehead_black_w = w;
+        }
+        if let Some(w) = width("noteheadHalf") {
+            m.notehead_half_w = w;
+        }
+        if let Some(w) = width("noteheadWhole") {
+            m.notehead_whole_w = w;
+        }
+        if let Some(w) = width("accidentalSharp") {
+            m.accidental_w = w;
+        }
+        m
+    }
+
+    fn notehead_width(&self, g: Glyph) -> f32 {
+        match g {
+            Glyph::NoteheadWhole => self.notehead_whole_w,
+            Glyph::NoteheadHalf => self.notehead_half_w,
+            _ => self.notehead_black_w,
+        }
+    }
+}
+
+/// A glyph to draw at an origin position (staff-relative spaces).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphInstance {
+    pub glyph: Glyph,
+    pub x: f32,
+    pub y: f32,
+    /// Voice that owns this glyph (drives color); `None` for staff furniture
+    /// like the clef.
+    pub voice: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StemLine {
+    pub x: f32,
+    pub y0: f32,
+    pub y1: f32,
+    pub voice: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LedgerLine {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+/// Pickable region for a note (staff-relative spaces).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub note: NoteId,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StaffLayout {
+    pub width: f32,
+    pub glyphs: Vec<GlyphInstance>,
+    pub stems: Vec<StemLine>,
+    pub ledgers: Vec<LedgerLine>,
+    pub hit_rects: Vec<HitRect>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedStaff {
+    /// y of this staff's top line within the clip layout (spaces).
+    pub y_offset: f32,
+    pub staff: StaffLayout,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub width: f32,
+    pub staves: Vec<PlacedStaff>,
+}
+
+/// Lay out a whole clip: one staff per part, stacked vertically.
+pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
+    let mut staves = Vec::new();
+    let mut width = 0.0f32;
+    for (i, part) in clip.parts.values().enumerate() {
+        let sl = layout_staff(&part.staff, clip.length, m);
+        width = width.max(sl.width);
+        staves.push(PlacedStaff { y_offset: i as f32 * (STAFF_HEIGHT + STAFF_GAP), staff: sl });
+    }
+    Layout { width, staves }
+}
+
+/// Lay out a single staff (clef + all voices) over a clip of `length`.
+pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> StaffLayout {
+    let mut glyphs = Vec::new();
+    let mut stems = Vec::new();
+    let mut ledgers = Vec::new();
+    let mut hit_rects = Vec::new();
+
+    glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
+
+    let voice_count = staff.voices.len();
+    let mut voices: Vec<&Voice> = staff.voices.values().collect();
+    voices.sort_by_key(|v| v.index);
+
+    for v in voices {
+        for el in &v.elements {
+            let x = NOTES_START + el.onset().as_quarters_f64() as f32 * QUARTER_WIDTH;
+            match el {
+                Element::Rest(r) => {
+                    let (glyph, y) = rest_glyph(r.duration);
+                    glyphs.push(GlyphInstance { glyph, x, y, voice: Some(v.index) });
+                }
+                Element::Note(n) => {
+                    if n.pitches.is_empty() {
+                        continue;
+                    }
+                    let (head, flags, dots, stemmed) = classify(n.duration.0);
+                    let nw = m.notehead_width(head);
+                    let ys: Vec<f32> = n.pitches.iter().map(|p| pitch_y(staff.clef, *p)).collect();
+
+                    for (p, &y) in n.pitches.iter().zip(&ys) {
+                        glyphs.push(GlyphInstance { glyph: head, x, y, voice: Some(v.index) });
+                        if let Some(acc) = accidental_glyph(p.alter) {
+                            glyphs.push(GlyphInstance {
+                                glyph: acc,
+                                x: x - m.accidental_w - ACCIDENTAL_GAP,
+                                y,
+                                voice: Some(v.index),
+                            });
+                        }
+                        for d in 0..dots {
+                            glyphs.push(GlyphInstance {
+                                glyph: Glyph::AugmentationDot,
+                                x: x + nw + DOT_GAP * (d as f32 + 1.0),
+                                y,
+                                voice: Some(v.index),
+                            });
+                        }
+                        ledger_lines(y, x, nw, &mut ledgers);
+                        hit_rects.push(HitRect { x, y: y - 0.5, w: nw, h: 1.0, note: n.id });
+                    }
+
+                    if stemmed {
+                        let top = ys.iter().copied().fold(f32::INFINITY, f32::min); // highest note (min y)
+                        let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        let up = if voice_count > 1 {
+                            v.index % 2 == 0
+                        } else {
+                            (top + bottom) / 2.0 > 2.0
+                        };
+                        let (sx, y0, y1) = if up {
+                            (x + nw - m.stem_thickness, bottom, top - STEM_LENGTH)
+                        } else {
+                            (x, top, bottom + STEM_LENGTH)
+                        };
+                        stems.push(StemLine { x: sx, y0, y1, voice: v.index });
+                        if flags > 0 {
+                            let fy = if up { top - STEM_LENGTH } else { bottom + STEM_LENGTH };
+                            glyphs.push(GlyphInstance { glyph: flag_glyph(flags, up), x: sx, y: fy, voice: Some(v.index) });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let width = NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH + 2.0;
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects }
+}
+
+/// Vertical position (staff spaces, `y=0` top line) of a pitch in a clef.
+pub fn pitch_y(clef: Clef, pitch: Pitch) -> f32 {
+    if clef == Clef::Percussion {
+        return 2.0;
+    }
+    // (reference diatonic, y of that reference line)
+    let (ref_dia, ref_y) = match clef {
+        Clef::Treble => (32, 3.0),   // G4 on the 2nd line from the bottom
+        Clef::Bass => (24, 1.0),     // F3 on the 4th line from the bottom
+        Clef::Alto => (28, 2.0),     // C4 on the middle line
+        Clef::Tenor => (28, 3.0),    // C4 on the 4th line from the bottom
+        Clef::Percussion => (28, 2.0),
+    };
+    ref_y - (pitch.diatonic() - ref_dia) as f32 * 0.5
+}
+
+/// Notehead glyph, flag count, augmentation dots, and whether the note has a
+/// stem, from a duration in quarter notes.
+pub fn classify(dur: Rational64) -> (Glyph, u8, u8, bool) {
+    let bases: [(Rational64, Glyph, u8, bool); 6] = [
+        (Rational64::new(4, 1), Glyph::NoteheadWhole, 0, false),
+        (Rational64::new(2, 1), Glyph::NoteheadHalf, 0, true),
+        (Rational64::new(1, 1), Glyph::NoteheadBlack, 0, true),
+        (Rational64::new(1, 2), Glyph::NoteheadBlack, 1, true), // eighth
+        (Rational64::new(1, 4), Glyph::NoteheadBlack, 2, true), // sixteenth
+        (Rational64::new(1, 8), Glyph::NoteheadBlack, 3, true), // thirty-second
+    ];
+    let dot_mults = [
+        (0u8, Rational64::new(1, 1)),
+        (1, Rational64::new(3, 2)),
+        (2, Rational64::new(7, 4)),
+    ];
+    for (base, head, flags, stemmed) in bases {
+        for (dots, mult) in dot_mults {
+            if dur == base * mult {
+                return (head, flags, dots, stemmed);
+            }
+        }
+    }
+    (Glyph::NoteheadBlack, 0, 0, true) // fallback (e.g. irregular tuplet member)
+}
+
+fn rest_glyph(dur: MusicalDuration) -> (Glyph, f32) {
+    let (head, _, _, _) = classify(dur.0);
+    match head {
+        Glyph::NoteheadWhole => (Glyph::RestWhole, 1.0), // hangs from the line below the top
+        Glyph::NoteheadHalf => (Glyph::RestHalf, 2.0),   // sits on the middle line
+        _ => match classify(dur.0).1 {
+            0 => (Glyph::RestQuarter, 2.0),
+            1 => (Glyph::Rest8th, 2.0),
+            _ => (Glyph::Rest16th, 2.0),
+        },
+    }
+}
+
+fn clef_glyph(c: Clef) -> Glyph {
+    match c {
+        Clef::Treble => Glyph::GClef,
+        Clef::Bass => Glyph::FClef,
+        Clef::Alto | Clef::Tenor => Glyph::CClef,
+        Clef::Percussion => Glyph::PercussionClef,
+    }
+}
+
+fn clef_y(c: Clef) -> f32 {
+    match c {
+        Clef::Treble => 3.0,
+        Clef::Bass => 1.0,
+        Clef::Alto => 2.0,
+        Clef::Tenor => 3.0,
+        Clef::Percussion => 2.0,
+    }
+}
+
+fn accidental_glyph(alter: i8) -> Option<Glyph> {
+    match alter {
+        2 => Some(Glyph::AccidentalDoubleSharp),
+        1 => Some(Glyph::AccidentalSharp),
+        -1 => Some(Glyph::AccidentalFlat),
+        -2 => Some(Glyph::AccidentalDoubleFlat),
+        _ => None,
+    }
+}
+
+fn flag_glyph(flags: u8, up: bool) -> Glyph {
+    match (flags, up) {
+        (1, true) => Glyph::Flag8thUp,
+        (1, false) => Glyph::Flag8thDown,
+        (_, true) => Glyph::Flag16thUp,
+        (_, false) => Glyph::Flag16thDown,
+    }
+}
+
+/// Append ledger lines for a notehead at `y` (staff-relative), if it sits above
+/// or below the five staff lines.
+fn ledger_lines(y: f32, x: f32, nw: f32, out: &mut Vec<LedgerLine>) {
+    let lx = x - LEDGER_EXT;
+    let lw = nw + 2.0 * LEDGER_EXT;
+    if y < 0.0 {
+        for k in 1..=(-y).floor() as i32 {
+            out.push(LedgerLine { x: lx, y: -(k as f32), width: lw });
+        }
+    } else if y > 4.0 {
+        for k in 5..=y.floor() as i32 {
+            out.push(LedgerLine { x: lx, y: k as f32, width: lw });
+        }
+    }
+}
+
+/// A stable, human-readable dump for golden tests.
+pub fn to_debug(layout: &Layout) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = writeln!(s, "layout width={:.2} staves={}", layout.width, layout.staves.len());
+    for (i, ps) in layout.staves.iter().enumerate() {
+        let _ = writeln!(s, "staff {i} y_offset={:.2} width={:.2}", ps.y_offset, ps.staff.width);
+        for g in &ps.staff.glyphs {
+            let _ = writeln!(s, "  glyph {} x={:.2} y={:.2} voice={:?}", g.glyph.smufl_name(), g.x, g.y, g.voice);
+        }
+        for st in &ps.staff.stems {
+            let _ = writeln!(s, "  stem x={:.2} y0={:.2} y1={:.2} voice={}", st.x, st.y0, st.y1, st.voice);
+        }
+        for l in &ps.staff.ledgers {
+            let _ = writeln!(s, "  ledger x={:.2} y={:.2} w={:.2}", l.x, l.y, l.width);
+        }
+        for h in &ps.staff.hit_rects {
+            let _ = writeln!(s, "  hit x={:.2} y={:.2} w={:.2} h={:.2} note={}", h.x, h.y, h.w, h.h, h.note.0);
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::{NoteId, VoiceId};
+    use crate::note::Note;
+    use crate::pitch::Step;
+    use crate::staff::Voice;
+    use crate::timing::MusicalTime;
+    use indexmap::IndexMap;
+
+    fn p(step: Step, alter: i8, octave: i8) -> Pitch {
+        Pitch::new(step, alter, octave)
+    }
+
+    #[test]
+    fn treble_reference_positions() {
+        assert_eq!(pitch_y(Clef::Treble, p(Step::G, 0, 4)), 3.0); // 2nd line up
+        assert_eq!(pitch_y(Clef::Treble, p(Step::B, 0, 4)), 2.0); // middle line
+        assert_eq!(pitch_y(Clef::Treble, p(Step::E, 0, 4)), 4.0); // bottom line
+        assert_eq!(pitch_y(Clef::Treble, p(Step::F, 0, 5)), 0.0); // top line
+        assert_eq!(pitch_y(Clef::Treble, p(Step::C, 0, 4)), 5.0); // middle C, 1 ledger below
+    }
+
+    #[test]
+    fn bass_middle_c_is_above_staff() {
+        assert_eq!(pitch_y(Clef::Bass, p(Step::F, 0, 3)), 1.0); // F3 on 4th line
+        assert_eq!(pitch_y(Clef::Bass, p(Step::C, 0, 4)), -1.0); // middle C, 1 ledger above
+    }
+
+    #[test]
+    fn classify_durations() {
+        use crate::timing::MusicalDuration as D;
+        assert_eq!(classify(D::quarters(4).0), (Glyph::NoteheadWhole, 0, 0, false));
+        assert_eq!(classify(D::quarters(2).0), (Glyph::NoteheadHalf, 0, 0, true));
+        assert_eq!(classify(D::quarters(1).0), (Glyph::NoteheadBlack, 0, 0, true));
+        assert_eq!(classify(D::frac(1, 2).0), (Glyph::NoteheadBlack, 1, 0, true)); // eighth
+        assert_eq!(classify(D::frac(1, 4).0), (Glyph::NoteheadBlack, 2, 0, true)); // sixteenth
+        assert_eq!(classify(D::frac(3, 2).0), (Glyph::NoteheadBlack, 0, 1, true)); // dotted quarter
+        assert_eq!(classify(D::quarters(3).0), (Glyph::NoteheadHalf, 0, 1, true)); // dotted half
+    }
+
+    fn staff_one_voice(clef: Clef, notes: Vec<Note>) -> Staff {
+        let mut voices = IndexMap::new();
+        voices.insert(VoiceId(0), Voice { index: 0, elements: notes.into_iter().map(Element::Note).collect() });
+        Staff { clef, voices, ..Default::default() }
+    }
+
+    #[test]
+    fn accidental_sits_left_of_notehead_and_stem_direction() {
+        let n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 1, 4)); // C#4
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(1), &FontMetrics::default());
+
+        let head = sl.glyphs.iter().find(|g| g.glyph == Glyph::NoteheadBlack).unwrap();
+        let acc = sl.glyphs.iter().find(|g| g.glyph == Glyph::AccidentalSharp).unwrap();
+        assert!(acc.x < head.x, "accidental should be left of the notehead");
+        assert_eq!(head.y, 5.0); // middle C
+        // C4 is below the middle line -> stem up
+        assert_eq!(sl.stems.len(), 1);
+        assert!(sl.stems[0].y1 < sl.stems[0].y0, "up-stem rises (smaller y)");
+    }
+
+    #[test]
+    fn middle_c_gets_one_ledger_line() {
+        let n = Note::single(NoteId(7), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(1), &FontMetrics::default());
+        assert_eq!(sl.ledgers.len(), 1);
+        assert_eq!(sl.ledgers[0].y, 5.0);
+        // a hit rect was produced for picking
+        assert_eq!(sl.hit_rects.len(), 1);
+        assert_eq!(sl.hit_rects[0].note, NoteId(7));
+    }
+
+    #[test]
+    fn two_voices_use_fixed_stem_directions() {
+        let mut voices = IndexMap::new();
+        voices.insert(
+            VoiceId(0),
+            Voice {
+                index: 0,
+                elements: vec![Element::Note(Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::G, 0, 5)))],
+            },
+        );
+        voices.insert(
+            VoiceId(1),
+            Voice {
+                index: 1,
+                elements: vec![Element::Note(Note::single(NoteId(2), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4)))],
+            },
+        );
+        let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+        let sl = layout_staff(&staff, MusicalDuration::quarters(1), &FontMetrics::default());
+        let v0 = sl.stems.iter().find(|s| s.voice == 0).unwrap();
+        let v1 = sl.stems.iter().find(|s| s.voice == 1).unwrap();
+        assert!(v0.y1 < v0.y0, "voice 0 stems up regardless of pitch");
+        assert!(v1.y1 > v1.y0, "voice 1 stems down regardless of pitch");
+    }
+
+    #[test]
+    fn leland_json_covers_glyphs_we_use() {
+        // Asset committed in Phase 0; resolve relative to the workspace.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/Leland.json");
+        let json = std::fs::read_to_string(path).expect("Leland.json present");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let bboxes = v.get("glyphBBoxes").expect("glyphBBoxes");
+        for g in [
+            Glyph::GClef, Glyph::FClef, Glyph::CClef, Glyph::NoteheadWhole, Glyph::NoteheadHalf,
+            Glyph::NoteheadBlack, Glyph::AccidentalSharp, Glyph::AccidentalFlat, Glyph::AccidentalNatural,
+            Glyph::RestQuarter, Glyph::Rest8th, Glyph::Flag8thUp, Glyph::AugmentationDot,
+        ] {
+            assert!(bboxes.get(g.smufl_name()).is_some(), "Leland missing glyph {}", g.smufl_name());
+        }
+        // and the real metrics parse into something sane
+        let m = FontMetrics::from_smufl_json(&json);
+        assert!(m.notehead_black_w > 0.5 && m.notehead_black_w < 2.0);
+        assert!(m.staff_line_thickness > 0.0);
+    }
+}

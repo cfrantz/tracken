@@ -14,6 +14,19 @@ pub enum Step {
 }
 
 impl Step {
+    /// Diatonic index within an octave (C=0, D=1, ... B=6).
+    pub fn index(self) -> i32 {
+        match self {
+            Step::C => 0,
+            Step::D => 1,
+            Step::E => 2,
+            Step::F => 3,
+            Step::G => 4,
+            Step::A => 5,
+            Step::B => 6,
+        }
+    }
+
     /// Semitones above C for the natural step within an octave.
     pub fn semitone(self) -> i32 {
         match self {
@@ -48,5 +61,11 @@ impl Pitch {
     /// MIDI note number (middle C / C4 = 60), ignoring `cents`.
     pub fn midi(self) -> i32 {
         (self.octave as i32 + 1) * 12 + self.step.semitone() + self.alter as i32
+    }
+
+    /// Absolute diatonic staff position (octave * 7 + step), ignoring accidentals.
+    /// Drives vertical placement on a staff.
+    pub fn diatonic(self) -> i32 {
+        self.octave as i32 * 7 + self.step.index()
     }
 }
