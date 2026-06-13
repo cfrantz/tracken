@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+
+# local assets fetched outside the repo (see assets/README)
+/assets/*.sf2

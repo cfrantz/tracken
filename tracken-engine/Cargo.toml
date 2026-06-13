@@ -1,0 +1,17 @@
+[package]
+name = "tracken-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tracken-core.workspace = true
+cpal.workspace = true
+rustysynth.workspace = true
+rtrb.workspace = true
+arc-swap.workspace = true
+
+[[example]]
+name = "spike_tone"
+path = "examples/spike_tone.rs"
