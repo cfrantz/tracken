@@ -4,6 +4,38 @@
 //! model, command/undo system, compilation, VPG occupancy logic, and notation
 //! layout engine can all be unit-tested headlessly. See `docs/DESIGN.md`.
 
+pub mod arrangement;
+pub mod backend;
+pub mod clip;
+pub mod command;
+pub mod composition;
+pub mod ids;
+pub mod instrument;
+pub mod note;
+pub mod occupancy;
+pub mod pitch;
+pub mod staff;
+pub mod tempo;
 pub mod timing;
+pub mod track;
 
+pub use arrangement::{Arrangement, PartBinding, Placement};
+pub use backend::{Backend, BackendKind};
+pub use clip::{Clip, DefaultBind, MeterMap, MeterPoint, Part, PartKind};
+pub use command::{Command, History};
+pub use composition::{Composition, ProjectMeta};
+pub use ids::{
+    ArticulationId, BackendId, ClipId, IdGen, InstrumentId, NoteId, PartId, PlacementId, TrackId,
+    VoiceId,
+};
+pub use instrument::{Articulation, ArticulationTrigger, Instrument, MidiArticulation};
+pub use note::{Dynamic, Element, Marking, Note, Rest};
+pub use occupancy::{assign, Block, BlockKind, VoiceAssignment};
+pub use pitch::{Pitch, Step};
+pub use staff::{Clef, KeySignature, MidiMessage, Staff, StaffEvent, StaffEventKind, Voice};
+pub use tempo::{TempoCurve, TempoMap, TempoPoint};
 pub use timing::{MusicalDuration, MusicalTime, Ppq};
+pub use track::{
+    ChannelCaps, ChannelSpec, Color, Track, TrackBacking, TrackState, VirtualPolyphonyGroup,
+    VpgMember,
+};

@@ -30,6 +30,16 @@ impl Default for Ppq {
 impl MusicalTime {
     pub const ZERO: MusicalTime = MusicalTime(Rational64::new_raw(0, 1));
 
+    /// A whole number of quarter notes.
+    pub fn quarters(q: i64) -> Self {
+        MusicalTime(Rational64::from_integer(q))
+    }
+
+    /// A rational number of quarter notes (e.g. `frac(1, 3)` = a triplet eighth).
+    pub fn frac(num: i64, den: i64) -> Self {
+        MusicalTime(Rational64::new(num, den))
+    }
+
     /// Convert this position to integer ticks at the given resolution (rounded).
     pub fn to_ticks(self, ppq: Ppq) -> i64 {
         ticks_of(self.0, ppq)
@@ -37,6 +47,16 @@ impl MusicalTime {
 }
 
 impl MusicalDuration {
+    /// A whole number of quarter notes.
+    pub fn quarters(q: i64) -> Self {
+        MusicalDuration(Rational64::from_integer(q))
+    }
+
+    /// A rational number of quarter notes (e.g. `frac(1, 3)` = a triplet eighth).
+    pub fn frac(num: i64, den: i64) -> Self {
+        MusicalDuration(Rational64::new(num, den))
+    }
+
     /// Convert this duration to integer ticks at the given resolution (rounded).
     pub fn to_ticks(self, ppq: Ppq) -> i64 {
         ticks_of(self.0, ppq)
