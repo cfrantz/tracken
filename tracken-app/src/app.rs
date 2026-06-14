@@ -43,6 +43,14 @@ struct AuditionNote {
     program: u8,
 }
 
+/// A copied note, with onset relative to the selection start, for paste.
+#[derive(Clone)]
+struct ClipNote {
+    rel: MusicalTime,
+    voice_index: u8,
+    note: Note,
+}
+
 pub struct App {
     comp: Composition,
     history: History,
@@ -63,6 +71,8 @@ pub struct App {
     base_octave: i8,
     show_rests: bool,
     show_grid: bool,
+    selection: Vec<NoteId>,
+    clipboard: Vec<ClipNote>,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -103,6 +113,8 @@ impl App {
             base_octave: 4,
             show_rests: true,
             show_grid: true,
+            selection: Vec::new(),
+            clipboard: Vec::new(),
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -233,8 +245,9 @@ impl App {
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;
         let size = [self.layout.width * space + 24.0, height_spaces * space + 24.0];
         if ui.invisible_button("canvas", size) {
+            let shift = ui.io().key_shift;
             let mp = ui.io().mouse_pos;
-            self.on_click([mp[0] - origin[0], mp[1] - origin[1]]);
+            self.on_click([mp[0] - origin[0], mp[1] - origin[1]], shift);
         }
     }
 
@@ -246,19 +259,22 @@ impl App {
         let bot = origin[1] + self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(4.0) * space;
         dl.add_line([cx, top], [cx, bot], [0.9, 0.8, 0.3, 0.8]).thickness(1.0).build();
 
-        if let Some(sel) = self.selected_note() {
-            for ps in &self.layout.staves {
-                let oy = origin[1] + ps.y_offset * space;
-                for h in ps.staff.hit_rects.iter().filter(|h| h.note == sel) {
-                    let a = [origin[0] + h.x * space - 1.0, oy + h.y * space - 1.0];
-                    let b = [origin[0] + (h.x + h.w) * space + 1.0, oy + (h.y + h.h) * space + 1.0];
-                    dl.add_rect(a, b, [1.0, 0.9, 0.2, 0.9]).thickness(1.5).build();
-                }
+        let highlight: Vec<NoteId> = if self.selection.is_empty() {
+            self.selected_note().into_iter().collect()
+        } else {
+            self.selection.clone()
+        };
+        for ps in &self.layout.staves {
+            let oy = origin[1] + ps.y_offset * space;
+            for h in ps.staff.hit_rects.iter().filter(|h| highlight.contains(&h.note)) {
+                let a = [origin[0] + h.x * space - 1.0, oy + h.y * space - 1.0];
+                let b = [origin[0] + (h.x + h.w) * space + 1.0, oy + (h.y + h.h) * space + 1.0];
+                dl.add_rect(a, b, [1.0, 0.9, 0.2, 0.9]).thickness(1.5).build();
             }
         }
     }
 
-    fn on_click(&mut self, rel: [f32; 2]) {
+    fn on_click(&mut self, rel: [f32; 2], shift: bool) {
         let space = self.space;
         for ps in &self.layout.staves {
             let oy = ps.y_offset * space;
@@ -266,12 +282,25 @@ impl App {
                 let x0 = h.x * space;
                 let y0 = oy + h.y * space;
                 if rel[0] >= x0 && rel[0] <= x0 + h.w * space && rel[1] >= y0 && rel[1] <= y0 + h.h * space {
-                    self.select_note_onset(h.note);
+                    if shift {
+                        match self.selection.iter().position(|n| *n == h.note) {
+                            Some(i) => {
+                                self.selection.remove(i);
+                            }
+                            None => self.selection.push(h.note),
+                        }
+                    } else {
+                        self.selection = vec![h.note];
+                        self.select_note_onset(h.note);
+                    }
                     return;
                 }
             }
         }
-        // empty space: snap the cursor to the grid
+        // empty space: clear selection and snap the cursor to the grid
+        if !shift {
+            self.selection.clear();
+        }
         let q = tracken_core::x_to_quarters(rel[0] / space).max(0.0);
         let step = self.grid.as_quarters_f64();
         let snapped = (q / step).round() * step;
@@ -310,6 +339,18 @@ impl App {
             }
             if ui.is_key_pressed_no_repeat(Key::Y) {
                 self.redo();
+            }
+            if ui.is_key_pressed_no_repeat(Key::C) {
+                self.copy();
+            }
+            if ui.is_key_pressed_no_repeat(Key::X) {
+                self.cut();
+            }
+            if ui.is_key_pressed_no_repeat(Key::V) {
+                self.paste();
+            }
+            if ui.is_key_pressed_no_repeat(Key::A) {
+                self.select_all();
             }
             return; // command context: don't treat as piano/duration
         }
@@ -356,6 +397,7 @@ impl App {
                     self.chord_onset = Some(self.cursor);
                     self.chord_single_note = None;
                     self.chord_any = false;
+                    self.selection.clear();
                 }
                 let onset = self.chord_onset.unwrap_or(self.cursor);
                 let pitch = self.pitch_for(semi + oct);
@@ -496,33 +538,146 @@ impl App {
         })
     }
 
-    fn set_duration(&mut self, dur: MusicalDuration) {
-        self.duration = dur;
-        if let Some(nid) = self.selected_note() {
-            if let Some(vid) = self.voice_id_for_index(self.active_voice) {
-                if let Some(mut note) = self.note_clone(self.active_part, vid, nid) {
-                    note.duration = dur;
-                    let part = self.active_part;
-                    self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
-                    self.recompute();
-                }
-            }
+    /// The notes the edit verbs act on: the explicit selection, else the cursor note.
+    fn targets(&self) -> Vec<NoteId> {
+        if !self.selection.is_empty() {
+            self.selection.clone()
+        } else {
+            self.selected_note().into_iter().collect()
         }
     }
 
-    fn transpose_selected(&mut self, up: bool, chromatic: bool) {
-        let Some(nid) = self.selected_note() else { return };
-        let Some(vid) = self.voice_id_for_index(self.active_voice) else { return };
-        let Some(mut note) = self.note_clone(self.active_part, vid, nid) else { return };
-        for p in note.pitches.iter_mut() {
-            *p = transpose_pitch(*p, up, chromatic);
+    /// Find a note anywhere in the active clip: (part, voice, voice-index, note clone).
+    fn locate_note(&self, nid: NoteId) -> Option<(PartId, VoiceId, u8, Note)> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        for (pid, part) in &clip.parts {
+            for (vid, v) in &part.staff.voices {
+                if let Some(Element::Note(n)) = v.elements.iter().find(|e| matches!(e, Element::Note(n) if n.id == nid)) {
+                    return Some((*pid, *vid, v.index, n.clone()));
+                }
+            }
         }
+        None
+    }
+
+    fn set_duration(&mut self, dur: MusicalDuration) {
+        self.duration = dur;
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.history.begin("set duration");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                note.duration = dur;
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    fn transpose_selected(&mut self, up: bool, chromatic: bool) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.history.begin("transpose");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                for p in note.pitches.iter_mut() {
+                    *p = transpose_pitch(*p, up, chromatic);
+                }
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    fn copy(&mut self) {
+        let items: Vec<(u8, Note)> = self
+            .selection
+            .iter()
+            .filter_map(|&nid| self.locate_note(nid).map(|(_, _, vidx, n)| (vidx, n)))
+            .collect();
+        let Some(min) = items.iter().map(|(_, n)| n.onset).min() else { return };
+        self.clipboard = items
+            .into_iter()
+            .map(|(voice_index, note)| ClipNote { rel: MusicalTime(note.onset.0 - min.0), voice_index, note })
+            .collect();
+        self.status = format!("copied {}", self.clipboard.len());
+    }
+
+    fn cut(&mut self) {
+        self.copy();
+        let sel = self.selection.clone();
+        self.delete_notes(&sel, "cut");
+        self.selection.clear();
+    }
+
+    fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let base = self.cursor;
         let part = self.active_part;
-        self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+        self.history.begin("paste");
+        let mut new_sel = Vec::new();
+        for cn in self.clipboard.clone() {
+            let vid = self.voice_id_for_index(cn.voice_index).or_else(|| self.voice_id_for_index(self.active_voice));
+            if let Some(vid) = vid {
+                let onset = MusicalTime(base.0 + cn.rel.0);
+                let mut note = cn.note;
+                note.id = self.comp.ids.fresh();
+                note.onset = onset;
+                let id = note.id;
+                let at = self.sorted_at(part, vid, onset);
+                self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
+                new_sel.push(id);
+            }
+        }
+        self.history.commit();
+        self.selection = new_sel;
+        self.status = "pasted".into();
+        self.recompute();
+    }
+
+    fn select_all(&mut self) {
+        self.selection = self
+            .comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&self.active_part))
+            .map(|p| {
+                p.staff
+                    .voices
+                    .values()
+                    .flat_map(|v| v.elements.iter().filter_map(|e| match e {
+                        Element::Note(n) => Some(n.id),
+                        _ => None,
+                    }))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn delete_notes(&mut self, nids: &[NoteId], label: &str) {
+        if nids.is_empty() {
+            return;
+        }
+        self.history.begin(label);
+        for &nid in nids {
+            if let Some((part, vid, _, _)) = self.locate_note(nid) {
+                self.history.execute(&mut self.comp, Box::new(RemoveNote { clip: self.clip, part, voice: vid, note: nid }));
+            }
+        }
+        self.history.commit();
         self.recompute();
     }
 
     fn navigate(&mut self, forward: bool) {
+        self.selection.clear();
         let onsets: Vec<MusicalTime> = self
             .comp
             .clips
@@ -547,12 +702,10 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
-        let Some(nid) = self.selected_note() else { return };
-        let Some(vid) = self.voice_id_for_index(self.active_voice) else { return };
-        let part = self.active_part;
-        self.history.execute(&mut self.comp, Box::new(RemoveNote { clip: self.clip, part, voice: vid, note: nid }));
+        let targets = self.targets();
+        self.delete_notes(&targets, "delete");
+        self.selection.clear();
         self.status = "deleted".into();
-        self.recompute();
     }
 
     fn undo(&mut self) {
