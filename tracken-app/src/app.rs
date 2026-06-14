@@ -56,6 +56,7 @@ struct ClipNote {
 enum Interaction {
     Idle,
     Marquee { start: [f32; 2], cur: [f32; 2] },
+    DragNotes { start: [f32; 2], cur: [f32; 2] },
 }
 
 pub struct App {
@@ -263,22 +264,28 @@ impl App {
 
         if ui.is_item_activated() {
             self.press_note = self.note_at(rel);
-            self.interaction = if self.press_note.is_some() {
-                Interaction::Idle
-            } else {
-                Interaction::Marquee { start: rel, cur: rel }
+            self.interaction = match self.press_note {
+                Some(nid) => {
+                    // grabbing an unselected note selects it (so the drag/preview acts on it)
+                    if !shift && !self.selection.contains(&nid) {
+                        self.selection = vec![nid];
+                        self.select_note_onset(nid);
+                    }
+                    Interaction::DragNotes { start: rel, cur: rel }
+                }
+                None => Interaction::Marquee { start: rel, cur: rel },
             };
         }
         if ui.is_item_active() {
-            if let Interaction::Marquee { cur, .. } = &mut self.interaction {
-                *cur = rel;
+            match &mut self.interaction {
+                Interaction::Marquee { cur, .. } | Interaction::DragNotes { cur, .. } => *cur = rel,
+                Interaction::Idle => {}
             }
         }
         if ui.is_item_deactivated() {
             match self.interaction {
                 Interaction::Marquee { start, cur } => {
-                    let moved = (start[0] - cur[0]).abs() > 3.0 || (start[1] - cur[1]).abs() > 3.0;
-                    if moved {
+                    if drag_moved(start, cur) {
                         self.marquee_select(start, cur, shift);
                     } else {
                         if !shift {
@@ -287,8 +294,19 @@ impl App {
                         self.set_cursor_from_x(rel[0]);
                     }
                 }
-                Interaction::Idle => {
-                    if let Some(nid) = self.press_note {
+                Interaction::DragNotes { start, cur } => {
+                    if drag_moved(start, cur) {
+                        if let Some(nid) = self.press_note {
+                            if !self.selection.contains(&nid) {
+                                self.selection = vec![nid];
+                            }
+                        }
+                        let semitones = (-(cur[1] - start[1]) / (0.5 * self.space)).round() as i32;
+                        let dq = tracken_core::x_to_quarters(cur[0] / self.space)
+                            - tracken_core::x_to_quarters(start[0] / self.space);
+                        self.apply_drag(semitones, dq);
+                    } else if let Some(nid) = self.press_note {
+                        // a click (no drag): shift toggles, plain selects (already done on press)
                         if shift {
                             match self.selection.iter().position(|n| *n == nid) {
                                 Some(i) => {
@@ -296,25 +314,37 @@ impl App {
                                 }
                                 None => self.selection.push(nid),
                             }
-                        } else {
-                            self.selection = vec![nid];
-                            self.select_note_onset(nid);
                         }
                     }
                 }
+                Interaction::Idle => {}
             }
             self.interaction = Interaction::Idle;
             self.press_note = None;
         }
 
-        // marquee rubber-band
+        // drag previews
         if ui.is_item_active() {
-            if let Interaction::Marquee { start, cur } = self.interaction {
-                let a = [origin[0] + start[0].min(cur[0]), origin[1] + start[1].min(cur[1])];
-                let b = [origin[0] + start[0].max(cur[0]), origin[1] + start[1].max(cur[1])];
-                let dl = ui.get_window_draw_list();
-                dl.add_rect(a, b, [0.40, 0.60, 1.0, 0.15]).filled(true).build();
-                dl.add_rect(a, b, [0.50, 0.70, 1.0, 0.80]).build();
+            let dl = ui.get_window_draw_list();
+            match self.interaction {
+                Interaction::Marquee { start, cur } => {
+                    let a = [origin[0] + start[0].min(cur[0]), origin[1] + start[1].min(cur[1])];
+                    let b = [origin[0] + start[0].max(cur[0]), origin[1] + start[1].max(cur[1])];
+                    dl.add_rect(a, b, [0.40, 0.60, 1.0, 0.15]).filled(true).build();
+                    dl.add_rect(a, b, [0.50, 0.70, 1.0, 0.80]).build();
+                }
+                Interaction::DragNotes { start, cur } => {
+                    let (dx, dy) = (cur[0] - start[0], cur[1] - start[1]);
+                    for ps in &self.layout.staves {
+                        let oy = origin[1] + ps.y_offset * space;
+                        for h in ps.staff.hit_rects.iter().filter(|h| self.selection.contains(&h.note)) {
+                            let a = [origin[0] + h.x * space + dx, oy + h.y * space + dy];
+                            let b = [origin[0] + (h.x + h.w) * space + dx, oy + (h.y + h.h) * space + dy];
+                            dl.add_rect(a, b, [0.95, 0.95, 0.35, 0.8]).build();
+                        }
+                    }
+                }
+                Interaction::Idle => {}
             }
         }
     }
@@ -452,10 +482,10 @@ impl App {
         }
 
         if ui.is_key_pressed_no_repeat(Key::UpArrow) {
-            self.transpose_selected(true, shift);
+            self.transpose_selected(if shift { 12 } else { 1 });
         }
         if ui.is_key_pressed_no_repeat(Key::DownArrow) {
-            self.transpose_selected(false, shift);
+            self.transpose_selected(if shift { -12 } else { -1 });
         }
         if ui.is_key_pressed_no_repeat(Key::LeftArrow) {
             self.navigate(false);
@@ -661,7 +691,8 @@ impl App {
         self.recompute();
     }
 
-    fn transpose_selected(&mut self, up: bool, chromatic: bool) {
+    /// Chromatic transpose of the selection by `semitones`.
+    fn transpose_selected(&mut self, semitones: i32) {
         let targets = self.targets();
         if targets.is_empty() {
             return;
@@ -670,10 +701,47 @@ impl App {
         for nid in targets {
             if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
                 for p in note.pitches.iter_mut() {
-                    *p = transpose_pitch(*p, up, chromatic);
+                    *p = pitch_from_midi(p.midi() + semitones);
                 }
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Commit a drag: chromatic `semitones` (vertical) + time `dq_quarters`
+    /// (horizontal, snapped to the grid), applied to the selection as one undo.
+    fn apply_drag(&mut self, semitones: i32, dq_quarters: f64) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let step = self.grid.as_quarters_f64();
+        let dq = if step > 0.0 { (dq_quarters / step).round() * step } else { dq_quarters };
+        if semitones == 0 && dq.abs() < 1e-9 {
+            return;
+        }
+        let dq_rat = MusicalTime::frac((dq * 720.0).round() as i64, 720).0;
+        let items: Vec<(PartId, VoiceId, Note)> = self
+            .selection
+            .iter()
+            .filter_map(|&nid| self.locate_note(nid).map(|(p, v, _, n)| (p, v, n)))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        self.history.begin("move");
+        for (part, vid, mut note) in items {
+            let id = note.id;
+            // remove then re-insert (keeps the voice onset-sorted after a time move)
+            self.history.execute(&mut self.comp, Box::new(RemoveNote { clip: self.clip, part, voice: vid, note: id }));
+            for p in note.pitches.iter_mut() {
+                *p = pitch_from_midi(p.midi() + semitones);
+            }
+            let onset = MusicalTime(note.onset.0 + dq_rat);
+            note.onset = if onset < MusicalTime::ZERO { MusicalTime::ZERO } else { onset };
+            let at = self.sorted_at(part, vid, note.onset);
+            self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
         }
         self.history.commit();
         self.recompute();
@@ -831,23 +899,9 @@ impl App {
     }
 }
 
-fn transpose_pitch(p: Pitch, up: bool, chromatic: bool) -> Pitch {
-    if chromatic {
-        pitch_from_midi(p.midi() + if up { 1 } else { -1 })
-    } else {
-        let d = p.diatonic() + if up { 1 } else { -1 };
-        let octave = d.div_euclid(7) as i8;
-        let step = match d.rem_euclid(7) {
-            0 => Step::C,
-            1 => Step::D,
-            2 => Step::E,
-            3 => Step::F,
-            4 => Step::G,
-            5 => Step::A,
-            _ => Step::B,
-        };
-        Pitch { step, alter: p.alter, octave, cents: p.cents }
-    }
+/// True if a drag moved beyond a small click threshold.
+fn drag_moved(start: [f32; 2], cur: [f32; 2]) -> bool {
+    (start[0] - cur[0]).abs() > 3.0 || (start[1] - cur[1]).abs() > 3.0
 }
 
 fn pitch_from_midi(midi: i32) -> Pitch {
