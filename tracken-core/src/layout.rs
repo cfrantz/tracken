@@ -34,6 +34,8 @@ const STAFF_GAP: f32 = 6.0; // vertical gap between staves
 const LEDGER_EXT: f32 = 0.3; // ledger overhang each side of a notehead
 const ACCIDENTAL_GAP: f32 = 0.25;
 const DOT_GAP: f32 = 0.3;
+const BEAM_GAP: f32 = 0.75; // center-to-center spacing between stacked beams
+const BEAMLET: f32 = 1.0; // partial-beam stub length
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -270,7 +272,6 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
     // (with a flag if beamable but alone).
     let mut beams: Vec<BeamLine> = Vec::new();
     cands.sort_by(|a, b| a.voice.cmp(&b.voice).then(a.onset.cmp(&b.onset)));
-    let beat = Rational64::new(1, 1);
     let mut i = 0;
     while i < cands.len() {
         if cands[i].flags == 0 {
@@ -279,6 +280,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
             continue;
         }
         let v = cands[i].voice;
+        let beat = beam_beat(meter, cands[i].onset);
         let beat_idx = (cands[i].onset / beat).floor().to_integer();
         let mut j = i + 1;
         while j < cands.len()
@@ -503,8 +505,10 @@ fn emit_single(c: &StemCand, voice_count: usize, m: &FontMetrics, stems: &mut Ve
     }
 }
 
-/// A run of >=2 beamable notes: shared (horizontal) beam, stems to it, no flags.
-/// A second beam is added when the whole run is sixteenths-or-shorter.
+/// A run of >=2 beamable notes: stems to a shared horizontal beam, no flags.
+/// Each beam level (eighth, sixteenth, ...) spans the maximal consecutive notes
+/// that reach that level; a note isolated at a level gets a partial beamlet
+/// pointing back toward the beat, so mixed runs (8th + 16ths) read correctly.
 fn emit_beam_group(run: &[StemCand], m: &FontMetrics, stems: &mut Vec<StemLine>, beams: &mut Vec<BeamLine>) {
     let avg = run.iter().map(|c| (c.top + c.bottom) / 2.0).sum::<f32>() / run.len() as f32;
     let up = avg > 2.0;
@@ -513,19 +517,54 @@ fn emit_beam_group(run: &[StemCand], m: &FontMetrics, stems: &mut Vec<StemLine>,
     } else {
         run.iter().map(|c| c.bottom).fold(f32::NEG_INFINITY, f32::max) + STEM_LENGTH
     };
-    let mut x0 = f32::INFINITY;
-    let mut x1 = f32::NEG_INFINITY;
+    let voice = run[0].voice;
+    let dir = if up { 1.0 } else { -1.0 };
+
+    // stems + per-note stem x
+    let mut sx = Vec::with_capacity(run.len());
     for c in run {
-        let sx = if up { c.x + c.nw - m.stem_thickness } else { c.x };
+        let x = if up { c.x + c.nw - m.stem_thickness } else { c.x };
         let (y0, y1) = if up { (c.bottom, beam_y) } else { (c.top, beam_y) };
-        stems.push(StemLine { x: sx, y0, y1, voice: c.voice });
-        x0 = x0.min(sx);
-        x1 = x1.max(sx);
+        stems.push(StemLine { x, y0, y1, voice: c.voice });
+        sx.push(x);
     }
-    beams.push(BeamLine { x0, x1, y: beam_y, voice: run[0].voice });
-    if run.iter().all(|c| c.flags >= 2) {
-        let dy = if up { 0.6 } else { -0.6 };
-        beams.push(BeamLine { x0, x1, y: beam_y + dy, voice: run[0].voice });
+
+    let max_flags = run.iter().map(|c| c.flags).max().unwrap_or(1);
+    for level in 1..=max_flags {
+        let y = beam_y + (level as f32 - 1.0) * BEAM_GAP * dir;
+        let mut k = 0;
+        while k < run.len() {
+            if run[k].flags < level {
+                k += 1;
+                continue;
+            }
+            let start = k;
+            while k < run.len() && run[k].flags >= level {
+                k += 1;
+            }
+            if k - start >= 2 {
+                beams.push(BeamLine { x0: sx[start], x1: sx[k - 1], y, voice });
+            } else {
+                // isolated at this level: a partial beamlet toward the beat
+                let s = sx[start];
+                let (x0, x1) = if start > 0 { (s - BEAMLET, s) } else { (s, s + BEAMLET) };
+                beams.push(BeamLine { x0, x1, y, voice });
+            }
+        }
+    }
+}
+
+/// The beat unit used for beam grouping, from the active time signature: a dotted
+/// value for compound meters (6/8, 9/8, ...), else the denominator value.
+fn beam_beat(meter: &MeterMap, at: Rational64) -> Rational64 {
+    let (num, den) = meter_at(meter, at);
+    let base = Rational64::new(4, den.max(1) as i64);
+    if den >= 8 && num % 3 == 0 {
+        base * Rational64::from_integer(3)
+    } else if den <= 4 {
+        base
+    } else {
+        base * Rational64::from_integer(2)
     }
 }
 
@@ -749,6 +788,31 @@ mod tests {
         assert_eq!(sl.beams.len(), 2, "primary + secondary beam for sixteenths");
         assert_eq!(sl.stems.len(), 4);
         assert_eq!(sl.glyphs.iter().filter(|g| is_flag(g.glyph)).count(), 0);
+    }
+
+    #[test]
+    fn mixed_run_gets_a_partial_beamlet() {
+        // eighth + sixteenth in one beat: primary beam over both + a short
+        // beamlet on the sixteenth (so 2 beams, the second much shorter).
+        let a = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::frac(1, 2), p(Step::C, 0, 5));
+        let b = Note::single(NoteId(2), MusicalTime::frac(1, 2), MusicalDuration::frac(1, 4), p(Step::D, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(sl.beams.len(), 2);
+        let mut widths: Vec<f32> = sl.beams.iter().map(|b| (b.x1 - b.x0).abs()).collect();
+        widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!((widths[0] - BEAMLET).abs() < 1e-3, "second beam is a beamlet stub");
+        assert!(widths[1] > widths[0], "primary beam spans the run");
+    }
+
+    #[test]
+    fn compound_meter_beams_by_dotted_quarter() {
+        // 6/8: six eighths group as 3 + 3 (two beam groups), not by quarter.
+        let meter = MeterMap { points: vec![crate::clip::MeterPoint { pos: MusicalTime::ZERO, numerator: 6, denominator: 8 }] };
+        let notes: Vec<Note> = (0..6)
+            .map(|i| Note::single(NoteId(i as u64 + 1), MusicalTime::frac(i, 2), MusicalDuration::frac(1, 2), p(Step::C, 0, 5)))
+            .collect();
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, notes), MusicalDuration::quarters(3), &meter, &FontMetrics::default());
+        assert_eq!(sl.beams.len(), 2, "two groups of three eighths");
     }
 
     #[test]
