@@ -132,6 +132,26 @@ pub struct LedgerLine {
     pub width: f32,
 }
 
+/// A beam connecting a run of stems (horizontal; centerline at `y`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeamLine {
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
+    pub voice: u8,
+}
+
+/// Internal: a note that needs a stem, pending beam grouping.
+struct StemCand {
+    voice: u8,
+    onset: Rational64,
+    x: f32,
+    nw: f32,
+    top: f32,    // highest notehead y (smallest)
+    bottom: f32, // lowest notehead y (largest)
+    flags: u8,
+}
+
 /// Pickable region for a note (staff-relative spaces).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitRect {
@@ -154,6 +174,8 @@ pub struct StaffLayout {
     pub rests: Vec<GlyphInstance>,
     /// Barline x positions (staff spaces).
     pub barlines: Vec<f32>,
+    /// Beams connecting beamed stem runs.
+    pub beams: Vec<BeamLine>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +209,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
     let mut stems = Vec::new();
     let mut ledgers = Vec::new();
     let mut hit_rects = Vec::new();
+    let mut cands: Vec<StemCand> = Vec::new();
 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
 
@@ -233,27 +256,44 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
                     }
 
                     if stemmed {
-                        let top = ys.iter().copied().fold(f32::INFINITY, f32::min); // highest note (min y)
+                        let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
                         let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                        let up = if voice_count > 1 {
-                            v.index % 2 == 0
-                        } else {
-                            (top + bottom) / 2.0 > 2.0
-                        };
-                        let (sx, y0, y1) = if up {
-                            (x + nw - m.stem_thickness, bottom, top - STEM_LENGTH)
-                        } else {
-                            (x, top, bottom + STEM_LENGTH)
-                        };
-                        stems.push(StemLine { x: sx, y0, y1, voice: v.index });
-                        if flags > 0 {
-                            let fy = if up { top - STEM_LENGTH } else { bottom + STEM_LENGTH };
-                            glyphs.push(GlyphInstance { glyph: flag_glyph(flags, up), x: sx, y: fy, voice: Some(v.index) });
-                        }
+                        cands.push(StemCand { voice: v.index, onset: n.onset.0, x, nw, top, bottom, flags });
                     }
                 }
             }
         }
+    }
+
+    // Stems, flags, and beams from the collected candidates: beam consecutive
+    // beamable notes (flags >= 1) sharing a beat in a voice; others get a stem
+    // (with a flag if beamable but alone).
+    let mut beams: Vec<BeamLine> = Vec::new();
+    cands.sort_by(|a, b| a.voice.cmp(&b.voice).then(a.onset.cmp(&b.onset)));
+    let beat = Rational64::new(1, 1);
+    let mut i = 0;
+    while i < cands.len() {
+        if cands[i].flags == 0 {
+            emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs);
+            i += 1;
+            continue;
+        }
+        let v = cands[i].voice;
+        let beat_idx = (cands[i].onset / beat).floor().to_integer();
+        let mut j = i + 1;
+        while j < cands.len()
+            && cands[j].voice == v
+            && cands[j].flags >= 1
+            && (cands[j].onset / beat).floor().to_integer() == beat_idx
+        {
+            j += 1;
+        }
+        if j - i >= 2 {
+            emit_beam_group(&cands[i..j], m, &mut stems, &mut beams);
+        } else {
+            emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs);
+        }
+        i = j;
     }
 
     let end = MusicalTime(length.0);
@@ -270,7 +310,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
     }
 
     let width = proportional_x(end) + 3.0;
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines }
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams }
 }
 
 /// Fixed-grid x (staff spaces) for an onset — the single mapping notes, rests,
@@ -444,6 +484,48 @@ fn decompose_segment(start: Rational64, end: Rational64, meter: &MeterMap, out: 
         out.push((MusicalTime(t), glyph, y));
         t += d;
         guard += 1;
+    }
+}
+
+/// A lone stemmed note: pitch-based direction for a single voice, fixed
+/// (v0 up / v1 down) for multi-voice; a beamable note alone keeps its flag.
+fn emit_single(c: &StemCand, voice_count: usize, m: &FontMetrics, stems: &mut Vec<StemLine>, glyphs: &mut Vec<GlyphInstance>) {
+    let up = if voice_count > 1 { c.voice.is_multiple_of(2) } else { (c.top + c.bottom) / 2.0 > 2.0 };
+    let (sx, y0, y1) = if up {
+        (c.x + c.nw - m.stem_thickness, c.bottom, c.top - STEM_LENGTH)
+    } else {
+        (c.x, c.top, c.bottom + STEM_LENGTH)
+    };
+    stems.push(StemLine { x: sx, y0, y1, voice: c.voice });
+    if c.flags > 0 {
+        let fy = if up { c.top - STEM_LENGTH } else { c.bottom + STEM_LENGTH };
+        glyphs.push(GlyphInstance { glyph: flag_glyph(c.flags, up), x: sx, y: fy, voice: Some(c.voice) });
+    }
+}
+
+/// A run of >=2 beamable notes: shared (horizontal) beam, stems to it, no flags.
+/// A second beam is added when the whole run is sixteenths-or-shorter.
+fn emit_beam_group(run: &[StemCand], m: &FontMetrics, stems: &mut Vec<StemLine>, beams: &mut Vec<BeamLine>) {
+    let avg = run.iter().map(|c| (c.top + c.bottom) / 2.0).sum::<f32>() / run.len() as f32;
+    let up = avg > 2.0;
+    let beam_y = if up {
+        run.iter().map(|c| c.top).fold(f32::INFINITY, f32::min) - STEM_LENGTH
+    } else {
+        run.iter().map(|c| c.bottom).fold(f32::NEG_INFINITY, f32::max) + STEM_LENGTH
+    };
+    let mut x0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    for c in run {
+        let sx = if up { c.x + c.nw - m.stem_thickness } else { c.x };
+        let (y0, y1) = if up { (c.bottom, beam_y) } else { (c.top, beam_y) };
+        stems.push(StemLine { x: sx, y0, y1, voice: c.voice });
+        x0 = x0.min(sx);
+        x1 = x1.max(sx);
+    }
+    beams.push(BeamLine { x0, x1, y: beam_y, voice: run[0].voice });
+    if run.iter().all(|c| c.flags >= 2) {
+        let dy = if up { 0.6 } else { -0.6 };
+        beams.push(BeamLine { x0, x1, y: beam_y + dy, voice: run[0].voice });
     }
 }
 
@@ -632,6 +714,41 @@ mod tests {
         let v1 = sl.stems.iter().find(|s| s.voice == 1).unwrap();
         assert!(v0.y1 < v0.y0, "voice 0 stems up regardless of pitch");
         assert!(v1.y1 > v1.y0, "voice 1 stems down regardless of pitch");
+    }
+
+    fn is_flag(g: Glyph) -> bool {
+        matches!(g, Glyph::Flag8thUp | Glyph::Flag8thDown | Glyph::Flag16thUp | Glyph::Flag16thDown)
+    }
+
+    #[test]
+    fn two_eighths_in_a_beat_are_beamed() {
+        let a = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::frac(1, 2), p(Step::C, 0, 5));
+        let b = Note::single(NoteId(2), MusicalTime::frac(1, 2), MusicalDuration::frac(1, 2), p(Step::D, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(sl.beams.len(), 1, "one primary beam");
+        assert_eq!(sl.stems.len(), 2);
+        assert_eq!(sl.glyphs.iter().filter(|g| is_flag(g.glyph)).count(), 0, "no flags when beamed");
+    }
+
+    #[test]
+    fn lone_eighth_keeps_its_flag() {
+        // an eighth then a quarter in the next beat: not beamable together
+        let a = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::frac(1, 2), p(Step::C, 0, 5));
+        let b = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::D, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(sl.beams.len(), 0);
+        assert_eq!(sl.glyphs.iter().filter(|g| is_flag(g.glyph)).count(), 1);
+    }
+
+    #[test]
+    fn four_sixteenths_get_two_beams() {
+        let notes: Vec<Note> = (0..4)
+            .map(|i| Note::single(NoteId(i as u64 + 1), MusicalTime::frac(i, 4), MusicalDuration::frac(1, 4), p(Step::C, 0, 5)))
+            .collect();
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, notes), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(sl.beams.len(), 2, "primary + secondary beam for sixteenths");
+        assert_eq!(sl.stems.len(), 4);
+        assert_eq!(sl.glyphs.iter().filter(|g| is_flag(g.glyph)).count(), 0);
     }
 
     #[test]

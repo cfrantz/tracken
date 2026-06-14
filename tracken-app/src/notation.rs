@@ -103,6 +103,12 @@ pub fn draw_layout(
                 .thickness(stem_thick)
                 .build();
         }
+        for bm in &ps.staff.beams {
+            let y = oy + bm.y * space;
+            dl.add_line([ox + bm.x0 * space, y], [ox + bm.x1 * space, y], palette.color(Some(bm.voice)))
+                .thickness(0.5 * space)
+                .build();
+        }
 
         let _font = ui.push_font(leland);
         if opts.show_rests {
