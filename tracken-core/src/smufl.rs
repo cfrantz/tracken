@@ -34,6 +34,32 @@ pub enum Glyph {
 }
 
 impl Glyph {
+    /// Every glyph the layout engine can emit (for building a font atlas range).
+    pub const ALL: [Glyph; 22] = [
+        Glyph::GClef,
+        Glyph::FClef,
+        Glyph::CClef,
+        Glyph::PercussionClef,
+        Glyph::NoteheadWhole,
+        Glyph::NoteheadHalf,
+        Glyph::NoteheadBlack,
+        Glyph::AccidentalSharp,
+        Glyph::AccidentalFlat,
+        Glyph::AccidentalNatural,
+        Glyph::AccidentalDoubleSharp,
+        Glyph::AccidentalDoubleFlat,
+        Glyph::RestWhole,
+        Glyph::RestHalf,
+        Glyph::RestQuarter,
+        Glyph::Rest8th,
+        Glyph::Rest16th,
+        Glyph::Flag8thUp,
+        Glyph::Flag8thDown,
+        Glyph::Flag16thUp,
+        Glyph::Flag16thDown,
+        Glyph::AugmentationDot,
+    ];
+
     /// Standard SMuFL codepoint (in the Private Use Area).
     pub fn codepoint(self) -> char {
         use Glyph::*;

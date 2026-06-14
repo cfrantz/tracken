@@ -1,10 +1,103 @@
 //! `tracken-app` — the imgui shell: notation editor, fragment arranger, input,
-//! preferences, file dialogs. (GUI scaffolding lands in the Phase 0 imgui spike.)
+//! preferences, file dialogs. Phase 3b renders a clip as notation.
+
+use std::time::Instant;
+
+use glow::HasContext;
+use glutin::surface::GlSurface;
+use imgui_glow_renderer::AutoRenderer;
+use imgui_winit_support::{HiDpiMode, WinitPlatform};
+use tracken_core::FontMetrics;
+use winit::event::{Event, WindowEvent};
+
+mod app;
+mod notation;
+mod platform;
 
 /// Font Awesome 5 (free) icon codepoints for UI toolbar / command icons.
 #[allow(dead_code)]
 mod font_awesome_5;
 
+/// Pixels per staff space (notation zoom). Fixed for now.
+const STAFF_SPACE: f32 = 12.0;
+
 fn main() {
-    println!("tracken {}", env!("CARGO_PKG_VERSION"));
+    let (event_loop, window, surface, context) = platform::create_window("Tracken");
+
+    let mut imgui_context = imgui::Context::create();
+    imgui_context.set_ini_filename(None);
+    let mut platform = WinitPlatform::new(&mut imgui_context);
+    platform.attach_window(imgui_context.io_mut(), &window, HiDpiMode::Rounded);
+    let hidpi = platform.hidpi_factor() as f32;
+
+    // UI font, then Leland sized for the chosen staff space (kept alive for the
+    // whole run so the atlas references stay valid).
+    imgui_context.fonts().add_font(&[imgui::FontSource::DefaultFontData { config: None }]);
+    let leland_bytes = std::fs::read("assets/Leland.otf").expect("assets/Leland.otf present");
+    let mut ranges: Vec<u32> = vec![0x20, 0x7E];
+    for g in tracken_core::smufl::Glyph::ALL {
+        let cp = g.codepoint() as u32;
+        ranges.push(cp);
+        ranges.push(cp);
+    }
+    ranges.push(0);
+    // FontGlyphRanges::from_slice needs a 'static slice; leak the one-time table.
+    let ranges: &'static [u32] = ranges.leak();
+    let leland = imgui_context.fonts().add_font(&[imgui::FontSource::TtfData {
+        data: &leland_bytes,
+        size_pixels: STAFF_SPACE * notation::SIZE_PER_SPACE * hidpi,
+        config: Some(imgui::FontConfig {
+            glyph_ranges: imgui::FontGlyphRanges::from_slice(ranges),
+            ..Default::default()
+        }),
+    }]);
+    imgui_context.io_mut().font_global_scale = 1.0 / hidpi;
+
+    let gl = platform::glow_context(&context);
+    let mut renderer = AutoRenderer::new(gl, &mut imgui_context).expect("failed to create renderer");
+
+    let metrics = std::fs::read_to_string("assets/Leland.json")
+        .ok()
+        .map(|j| FontMetrics::from_smufl_json(&j))
+        .unwrap_or_default();
+    let mut app = app::App::new(leland, STAFF_SPACE, metrics, std::path::Path::new("assets/GeneralUser_LV2.sf2"));
+
+    let mut last_frame = Instant::now();
+
+    #[allow(deprecated)]
+    event_loop
+        .run(move |event, window_target| match event {
+            Event::NewEvents(_) => {
+                let now = Instant::now();
+                imgui_context.io_mut().update_delta_time(now - last_frame);
+                last_frame = now;
+            }
+            Event::AboutToWait => {
+                platform.prepare_frame(imgui_context.io_mut(), &window).unwrap();
+                window.request_redraw();
+            }
+            Event::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
+                unsafe {
+                    let gl = renderer.gl_context();
+                    gl.clear_color(0.10, 0.10, 0.12, 1.0);
+                    gl.clear(glow::COLOR_BUFFER_BIT);
+                }
+                let ui = imgui_context.new_frame();
+                app.frame(ui);
+                platform.prepare_render(ui, &window);
+                let draw_data = imgui_context.render();
+                renderer.render(draw_data).expect("render failed");
+                surface.swap_buffers(&context).expect("swap failed");
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => window_target.exit(),
+            Event::WindowEvent { event: WindowEvent::Resized(size), .. } => {
+                if let (Some(w), Some(h)) =
+                    (std::num::NonZeroU32::new(size.width), std::num::NonZeroU32::new(size.height))
+                {
+                    surface.resize(&context, w, h);
+                }
+            }
+            event => platform.handle_event(imgui_context.io_mut(), &window, &event),
+        })
+        .unwrap();
 }
