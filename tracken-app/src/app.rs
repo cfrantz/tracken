@@ -195,6 +195,21 @@ impl App {
             }
         }
 
+        ui.same_line();
+        ui.text("  Grid:");
+        for (label, g) in [
+            ("1/4", MusicalDuration::quarters(1)),
+            ("1/8", MusicalDuration::frac(1, 2)),
+            ("1/16", MusicalDuration::frac(1, 4)),
+        ] {
+            ui.same_line();
+            if self.grid == g {
+                ui.text(format!("[{label}]"));
+            } else if ui.button(format!("{label}##grid")) {
+                self.grid = g;
+            }
+        }
+
         // Active part (staff) selector.
         ui.text("Staff:");
         let parts: Vec<(PartId, String)> = self
@@ -301,10 +316,11 @@ impl App {
                                 self.selection = vec![nid];
                             }
                         }
-                        let semitones = (-(cur[1] - start[1]) / (0.5 * self.space)).round() as i32;
+                        // each half staff-space of vertical drag = one diatonic step
+                        let steps = (-(cur[1] - start[1]) / (0.5 * self.space)).round() as i32;
                         let dq = tracken_core::x_to_quarters(cur[0] / self.space)
                             - tracken_core::x_to_quarters(start[0] / self.space);
-                        self.apply_drag(semitones, dq);
+                        self.apply_drag(steps, dq);
                     } else if let Some(nid) = self.press_note {
                         // a click (no drag): shift toggles, plain selects (already done on press)
                         if shift {
@@ -710,15 +726,16 @@ impl App {
         self.recompute();
     }
 
-    /// Commit a drag: chromatic `semitones` (vertical) + time `dq_quarters`
-    /// (horizontal, snapped to the grid), applied to the selection as one undo.
-    fn apply_drag(&mut self, semitones: i32, dq_quarters: f64) {
+    /// Commit a drag: diatonic `steps` (vertical — the note lands on the line/space
+    /// under the cursor) + time `dq_quarters` (horizontal, snapped to the grid),
+    /// applied to the selection as one undo.
+    fn apply_drag(&mut self, steps: i32, dq_quarters: f64) {
         if self.selection.is_empty() {
             return;
         }
         let step = self.grid.as_quarters_f64();
         let dq = if step > 0.0 { (dq_quarters / step).round() * step } else { dq_quarters };
-        if semitones == 0 && dq.abs() < 1e-9 {
+        if steps == 0 && dq.abs() < 1e-9 {
             return;
         }
         let dq_rat = MusicalTime::frac((dq * 720.0).round() as i64, 720).0;
@@ -736,7 +753,7 @@ impl App {
             // remove then re-insert (keeps the voice onset-sorted after a time move)
             self.history.execute(&mut self.comp, Box::new(RemoveNote { clip: self.clip, part, voice: vid, note: id }));
             for p in note.pitches.iter_mut() {
-                *p = pitch_from_midi(p.midi() + semitones);
+                *p = transpose_diatonic(*p, steps);
             }
             let onset = MusicalTime(note.onset.0 + dq_rat);
             note.onset = if onset < MusicalTime::ZERO { MusicalTime::ZERO } else { onset };
@@ -828,24 +845,38 @@ impl App {
         self.recompute();
     }
 
-    fn navigate(&mut self, forward: bool) {
-        self.selection.clear();
-        let onsets: Vec<MusicalTime> = self
+    /// Onsets AND note-ends in the active voice — the positions the cursor stops
+    /// at, so it can land on rests (a rest begins at a note-end).
+    fn event_boundaries(&self) -> Vec<MusicalTime> {
+        let mut v = Vec::new();
+        if let Some(voice) = self
             .comp
             .clips
             .get(&self.clip)
             .and_then(|c| c.parts.get(&self.active_part))
             .and_then(|p| self.voice_id_for_index(self.active_voice).and_then(|vid| p.staff.voices.get(&vid)))
-            .map(|v| v.elements.iter().map(|e| e.onset()).collect())
-            .unwrap_or_default();
-
-        if forward {
-            if let Some(next) = onsets.iter().filter(|o| **o > self.cursor).min() {
-                self.cursor = *next;
-            } else {
-                self.cursor = self.cursor + self.grid;
+        {
+            for el in &voice.elements {
+                if let Element::Note(n) = el {
+                    v.push(n.onset);
+                    v.push(MusicalTime(n.onset.0 + n.duration.0));
+                }
             }
-        } else if let Some(prev) = onsets.iter().filter(|o| **o < self.cursor).max() {
+        }
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    fn navigate(&mut self, forward: bool) {
+        self.selection.clear();
+        let bounds = self.event_boundaries();
+        if forward {
+            match bounds.iter().find(|o| **o > self.cursor) {
+                Some(next) => self.cursor = *next,
+                None => self.cursor = self.cursor + self.grid,
+            }
+        } else if let Some(prev) = bounds.iter().rev().find(|o| **o < self.cursor) {
             self.cursor = *prev;
         } else {
             let back = MusicalTime(self.cursor.0 - self.grid.0);
@@ -902,6 +933,23 @@ impl App {
 /// True if a drag moved beyond a small click threshold.
 fn drag_moved(start: [f32; 2], cur: [f32; 2]) -> bool {
     (start[0] - cur[0]).abs() > 3.0 || (start[1] - cur[1]).abs() > 3.0
+}
+
+/// Diatonic transpose by staff steps (keeps the accidental), so a dragged note
+/// lands on the line/space under the cursor.
+fn transpose_diatonic(p: Pitch, steps: i32) -> Pitch {
+    let d = p.diatonic() + steps;
+    let octave = d.div_euclid(7) as i8;
+    let step = match d.rem_euclid(7) {
+        0 => Step::C,
+        1 => Step::D,
+        2 => Step::E,
+        3 => Step::F,
+        4 => Step::G,
+        5 => Step::A,
+        _ => Step::B,
+    };
+    Pitch { step, alter: p.alter, octave, cents: p.cents }
 }
 
 fn pitch_from_midi(midi: i32) -> Pitch {
