@@ -3,7 +3,7 @@
 //! applying the Phase-0 SMuFL baseline offset and per-voice colors.
 
 use tracken_core::layout::Layout;
-use tracken_core::FontMetrics;
+use tracken_core::{proportional_x, FontMetrics, MusicalDuration, MusicalTime};
 
 /// SMuFL/imgui scaling for Leland (see Phase-0 spike): imgui maps the font's
 /// (ascent-descent) span to `size_pixels`, so one staff space needs
@@ -13,6 +13,7 @@ pub const SIZE_PER_SPACE: f32 = 16.096;
 pub const ASCENT_PER_SPACE: f32 = 8.048;
 
 const STAFF_RGBA: [f32; 4] = [0.82, 0.82, 0.88, 1.0];
+const BARLINE_RGBA: [f32; 4] = [0.72, 0.72, 0.80, 1.0];
 
 /// Colors indexed by voice (drives the VPG color-by-voice display).
 pub struct VoicePalette(pub Vec<[f32; 4]>);
@@ -35,7 +36,16 @@ impl VoicePalette {
     }
 }
 
+/// Display toggles for the notation canvas.
+pub struct RenderOpts {
+    pub show_rests: bool,
+    pub show_grid: bool,
+    pub grid_div: MusicalDuration,
+    pub grid_color: [f32; 4],
+}
+
 /// Draw `layout` at screen-space `origin`, scaling by `space` px per staff space.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_layout(
     ui: &imgui::Ui,
     leland: imgui::FontId,
@@ -44,39 +54,64 @@ pub fn draw_layout(
     origin: [f32; 2],
     palette: &VoicePalette,
     metrics: &FontMetrics,
+    opts: &RenderOpts,
 ) {
     let dl = ui.get_window_draw_list();
     let ascent = space * ASCENT_PER_SPACE;
     let line_thick = (metrics.staff_line_thickness * space).max(1.0);
     let stem_thick = (metrics.stem_thickness * space).max(1.0);
 
+    // Background grid (behind everything) at the snap-grid divisions.
+    if opts.show_grid {
+        if let Some(last) = layout.staves.last() {
+            let top = origin[1];
+            let bot = origin[1] + (last.y_offset + 4.0) * space;
+            let mut onset = MusicalTime::ZERO;
+            let mut guard = 0;
+            while guard < 4096 {
+                let xs = proportional_x(onset);
+                if xs > layout.width {
+                    break;
+                }
+                let x = origin[0] + xs * space;
+                dl.add_line([x, top], [x, bot], opts.grid_color).thickness(1.0).build();
+                onset = MusicalTime(onset.0 + opts.grid_div.0);
+                guard += 1;
+            }
+        }
+    }
+
     for ps in &layout.staves {
         let ox = origin[0];
         let oy = origin[1] + ps.y_offset * space;
 
-        // Staff lines.
         for i in 0..5 {
             let y = oy + i as f32 * space;
-            dl.add_line([ox, y], [ox + ps.staff.width * space, y], STAFF_RGBA)
-                .thickness(line_thick)
-                .build();
+            dl.add_line([ox, y], [ox + ps.staff.width * space, y], STAFF_RGBA).thickness(line_thick).build();
         }
-        // Ledger lines.
+        for &bx in &ps.staff.barlines {
+            let x = ox + bx * space;
+            dl.add_line([x, oy], [x, oy + 4.0 * space], BARLINE_RGBA).thickness(line_thick).build();
+        }
         for l in &ps.staff.ledgers {
             let y = oy + l.y * space;
-            dl.add_line([ox + l.x * space, y], [ox + (l.x + l.width) * space, y], STAFF_RGBA)
-                .thickness(line_thick)
-                .build();
+            dl.add_line([ox + l.x * space, y], [ox + (l.x + l.width) * space, y], STAFF_RGBA).thickness(line_thick).build();
         }
-        // Stems.
         for s in &ps.staff.stems {
             let x = ox + s.x * space;
             dl.add_line([x, oy + s.y0 * space], [x, oy + s.y1 * space], palette.color(Some(s.voice)))
                 .thickness(stem_thick)
                 .build();
         }
-        // Glyphs (notation font).
+
         let _font = ui.push_font(leland);
+        if opts.show_rests {
+            for g in &ps.staff.rests {
+                let x = ox + g.x * space;
+                let y = oy + g.y * space - ascent;
+                dl.add_text([x, y], palette.color(g.voice), g.glyph.codepoint().to_string());
+            }
+        }
         for g in &ps.staff.glyphs {
             let x = ox + g.x * space;
             let y = oy + g.y * space - ascent;

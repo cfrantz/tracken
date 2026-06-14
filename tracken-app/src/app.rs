@@ -18,7 +18,7 @@ use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
 use tracken_engine::Engine;
 
-use crate::notation::{draw_layout, VoicePalette};
+use crate::notation::{draw_layout, RenderOpts, VoicePalette};
 
 /// Home-row piano: (key, semitone offset from the base octave's C).
 const HOME_ROW: [(Key, i32); 12] = [
@@ -61,6 +61,8 @@ pub struct App {
     duration: MusicalDuration,
     grid: MusicalDuration,
     base_octave: i8,
+    show_rests: bool,
+    show_grid: bool,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -99,6 +101,8 @@ impl App {
             duration: MusicalDuration::quarters(1),
             grid: MusicalDuration::quarters(1),
             base_octave: 4,
+            show_rests: true,
+            show_grid: true,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -206,6 +210,10 @@ impl App {
             self.base_octave = (self.base_octave + 1).min(8);
         }
         ui.same_line();
+        ui.checkbox("Rests", &mut self.show_rests);
+        ui.same_line();
+        ui.checkbox("Grid", &mut self.show_grid);
+        ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
     }
 
@@ -213,7 +221,13 @@ impl App {
         let space = self.space;
         let cp = ui.cursor_screen_pos();
         let origin = [cp[0] + 12.0, cp[1] + 24.0];
-        draw_layout(ui, self.leland, space, &self.layout, origin, &self.palette, &self.metrics);
+        let opts = RenderOpts {
+            show_rests: self.show_rests,
+            show_grid: self.show_grid,
+            grid_div: self.grid,
+            grid_color: [0.50, 0.50, 0.56, 0.18],
+        };
+        draw_layout(ui, self.leland, space, &self.layout, origin, &self.palette, &self.metrics, &opts);
         self.draw_overlays(ui, origin);
 
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;

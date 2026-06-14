@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use num_rational::Rational64;
 
-use crate::clip::Clip;
+use crate::clip::{Clip, MeterMap};
 use crate::ids::NoteId;
 use crate::note::Element;
 use crate::pitch::Pitch;
@@ -152,6 +152,11 @@ pub struct StaffLayout {
     /// Onset -> notehead x (staff spaces), so the editor's cursor can align to the
     /// same (column-spaced) positions the notes use.
     pub columns: Vec<(MusicalTime, f32)>,
+    /// Auto-derived rest glyphs (kept separate so the renderer can hide them and
+    /// they don't participate in hit-testing).
+    pub rests: Vec<GlyphInstance>,
+    /// Barline x positions (staff spaces).
+    pub barlines: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,7 +177,7 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     let mut staves = Vec::new();
     let mut width = 0.0f32;
     for (i, part) in clip.parts.values().enumerate() {
-        let sl = layout_staff(&part.staff, clip.length, m);
+        let sl = layout_staff(&part.staff, clip.length, &clip.meter_map, m);
         width = width.max(sl.width);
         staves.push(PlacedStaff { y_offset: i as f32 * (STAFF_HEIGHT + STAFF_GAP), staff: sl });
     }
@@ -216,7 +221,7 @@ fn column_positions(staff: &Staff, m: &FontMetrics) -> BTreeMap<Rational64, f32>
 }
 
 /// Lay out a single staff (clef + all voices) over a clip of `length`.
-pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> StaffLayout {
+pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
     let mut glyphs = Vec::new();
     let mut stems = Vec::new();
     let mut ledgers = Vec::new();
@@ -229,7 +234,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> 
     voices.sort_by_key(|v| v.index);
     let columns = column_positions(staff, m);
 
-    for v in voices {
+    for v in &voices {
         for el in &v.elements {
             let x = columns.get(&el.onset().0).copied().unwrap_or(NOTES_START);
             match el {
@@ -291,10 +296,30 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> 
         }
     }
 
+    // x for an onset: the column position if a note sits there, else proportional.
+    let x_at = |o: Rational64| -> f32 {
+        columns
+            .get(&o)
+            .copied()
+            .unwrap_or_else(|| NOTES_START + (*o.numer() as f32 / *o.denom() as f32) * QUARTER_WIDTH)
+    };
+
+    // Barlines: each measure start after the first, plus a final barline at the end.
+    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| x_at(s.0)).collect();
+    barlines.push(NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH);
+
+    // Auto-derived rests, per voice, filling gaps per the meter.
+    let mut rests = Vec::new();
+    for v in &voices {
+        for (onset, glyph, y) in voice_rests(v, length, meter) {
+            rests.push(GlyphInstance { glyph, x: x_at(onset.0), y, voice: Some(v.index) });
+        }
+    }
+
     let content_right = columns.values().copied().fold(NOTES_START, f32::max);
     let width = (NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH).max(content_right) + 3.0;
     let columns = columns.into_iter().map(|(onset, x)| (MusicalTime(onset), x)).collect();
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, columns }
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, columns, rests, barlines }
 }
 
 /// Time-proportional x (staff spaces) for an onset — used to draw the edit cursor.
@@ -354,6 +379,114 @@ fn rest_glyph(dur: MusicalDuration) -> (Glyph, f32) {
             1 => (Glyph::Rest8th, 2.0),
             _ => (Glyph::Rest16th, 2.0),
         },
+    }
+}
+
+/// Barline onsets: measure starts from `0` while `< length` (per the meter map).
+pub fn measure_starts(meter: &MeterMap, length: MusicalDuration) -> Vec<MusicalTime> {
+    let total = length.0;
+    let mut out = Vec::new();
+    let mut t = Rational64::from_integer(0);
+    let mut guard = 0;
+    while t < total && guard < 100_000 {
+        out.push(MusicalTime(t));
+        let mlen = measure_len(meter, t);
+        if mlen <= Rational64::from_integer(0) {
+            break;
+        }
+        t += mlen;
+        guard += 1;
+    }
+    out
+}
+
+fn meter_at(meter: &MeterMap, at: Rational64) -> (u8, u8) {
+    let mut cur = (4u8, 4u8);
+    for p in &meter.points {
+        if p.pos.0 <= at {
+            cur = (p.numerator, p.denominator);
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn measure_len(meter: &MeterMap, at: Rational64) -> Rational64 {
+    let (num, den) = meter_at(meter, at);
+    Rational64::new(num as i64 * 4, den.max(1) as i64)
+}
+
+fn is_multiple(t: Rational64, d: Rational64) -> bool {
+    d != Rational64::from_integer(0) && (t / d).is_integer()
+}
+
+/// Rests filling a voice's gaps within `[0, length)`, as (onset, glyph, y).
+fn voice_rests(voice: &Voice, length: MusicalDuration, meter: &MeterMap) -> Vec<(MusicalTime, Glyph, f32)> {
+    let mut occ: Vec<(Rational64, Rational64)> =
+        voice.elements.iter().map(|e| (e.onset().0, e.onset().0 + e.duration().0)).collect();
+    occ.sort_by_key(|x| x.0);
+
+    let total = length.0;
+    let mut out = Vec::new();
+    let mut t = Rational64::from_integer(0);
+    for (s, e) in occ {
+        if s > t {
+            decompose_gap(t, s.min(total), meter, &mut out);
+        }
+        if e > t {
+            t = e;
+        }
+        if t >= total {
+            break;
+        }
+    }
+    if t < total {
+        decompose_gap(t, total, meter, &mut out);
+    }
+    out
+}
+
+fn decompose_gap(start: Rational64, end: Rational64, meter: &MeterMap, out: &mut Vec<(MusicalTime, Glyph, f32)>) {
+    if end <= start {
+        return;
+    }
+    // split the gap at measure boundaries so no rest crosses a barline
+    let mut seg_start = start;
+    for ms in measure_starts(meter, MusicalDuration(end)) {
+        if ms.0 > seg_start && ms.0 < end {
+            decompose_segment(seg_start, ms.0, meter, out);
+            seg_start = ms.0;
+        }
+    }
+    decompose_segment(seg_start, end, meter, out);
+}
+
+fn decompose_segment(start: Rational64, end: Rational64, meter: &MeterMap, out: &mut Vec<(MusicalTime, Glyph, f32)>) {
+    if end <= start {
+        return;
+    }
+    // a full measure of rest is conventionally a whole rest
+    let mlen = measure_len(meter, start);
+    if is_multiple(start, mlen) && end - start == mlen {
+        out.push((MusicalTime(start), Glyph::RestWhole, 1.0));
+        return;
+    }
+    let durs = [
+        Rational64::new(2, 1),
+        Rational64::new(1, 1),
+        Rational64::new(1, 2),
+        Rational64::new(1, 4),
+    ];
+    let mut t = start;
+    let mut guard = 0;
+    while t < end && guard < 1000 {
+        let rem = end - t;
+        let d = durs.into_iter().find(|d| *d <= rem && is_multiple(t, *d)).unwrap_or(rem);
+        let (glyph, y) = rest_glyph(MusicalDuration(d));
+        out.push((MusicalTime(t), glyph, y));
+        t += d;
+        guard += 1;
     }
 }
 
@@ -484,7 +617,7 @@ mod tests {
     #[test]
     fn accidental_sits_left_of_notehead_and_stem_direction() {
         let n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 1, 4)); // C#4
-        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(1), &FontMetrics::default());
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(1), &MeterMap::default(), &FontMetrics::default());
 
         let head = sl.glyphs.iter().find(|g| g.glyph == Glyph::NoteheadBlack).unwrap();
         let acc = sl.glyphs.iter().find(|g| g.glyph == Glyph::AccidentalSharp).unwrap();
@@ -502,7 +635,7 @@ mod tests {
         let e5 = Note::single(NoteId(1), MusicalTime::frac(3, 2), MusicalDuration::frac(1, 2), p(Step::E, 0, 5));
         let fs5 = Note::single(NoteId(2), MusicalTime::quarters(2), MusicalDuration::quarters(1), p(Step::F, 1, 5));
         let m = FontMetrics::default();
-        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![e5, fs5]), MusicalDuration::quarters(4), &m);
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![e5, fs5]), MusicalDuration::quarters(4), &MeterMap::default(), &m);
 
         let e_head = sl
             .glyphs
@@ -522,7 +655,7 @@ mod tests {
     #[test]
     fn middle_c_gets_one_ledger_line() {
         let n = Note::single(NoteId(7), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
-        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(1), &FontMetrics::default());
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(1), &MeterMap::default(), &FontMetrics::default());
         assert_eq!(sl.ledgers.len(), 1);
         assert_eq!(sl.ledgers[0].y, 5.0);
         // a hit rect was produced for picking
@@ -548,11 +681,40 @@ mod tests {
             },
         );
         let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
-        let sl = layout_staff(&staff, MusicalDuration::quarters(1), &FontMetrics::default());
+        let sl = layout_staff(&staff, MusicalDuration::quarters(1), &MeterMap::default(), &FontMetrics::default());
         let v0 = sl.stems.iter().find(|s| s.voice == 0).unwrap();
         let v1 = sl.stems.iter().find(|s| s.voice == 1).unwrap();
         assert!(v0.y1 < v0.y0, "voice 0 stems up regardless of pitch");
         assert!(v1.y1 > v1.y0, "voice 1 stems down regardless of pitch");
+    }
+
+    #[test]
+    fn empty_voice_is_a_whole_rest_per_measure() {
+        // empty voice over two 4/4 measures -> two whole rests
+        let staff = staff_one_voice(Clef::Treble, vec![]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+        let wholes = sl.rests.iter().filter(|g| g.glyph == Glyph::RestWhole).count();
+        assert_eq!(wholes, 2);
+    }
+
+    #[test]
+    fn gap_decomposes_into_aligned_rests() {
+        // a quarter note on beat 1 leaves beats 2,3,4 empty in 4/4 ->
+        // a half rest (beats 3-4) + quarter rest (beat 2), aligned.
+        let n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        let quarters = sl.rests.iter().filter(|g| g.glyph == Glyph::RestQuarter).count();
+        let halves = sl.rests.iter().filter(|g| g.glyph == Glyph::RestHalf).count();
+        assert_eq!(quarters, 1, "one quarter rest on beat 2");
+        assert_eq!(halves, 1, "one half rest on beats 3-4");
+    }
+
+    #[test]
+    fn barlines_at_measure_boundaries() {
+        let staff = staff_one_voice(Clef::Treble, vec![]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+        // measure start at 4 (skipping 0) + final barline at 8 = 2 barlines
+        assert_eq!(sl.barlines.len(), 2);
     }
 
     #[test]
