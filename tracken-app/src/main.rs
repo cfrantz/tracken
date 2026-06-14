@@ -30,9 +30,15 @@ fn main() {
     platform.attach_window(imgui_context.io_mut(), &window, HiDpiMode::Rounded);
     let hidpi = platform.hidpi_factor() as f32;
 
-    // UI font, then Leland sized for the chosen staff space (kept alive for the
-    // whole run so the atlas references stay valid).
-    imgui_context.fonts().add_font(&[imgui::FontSource::DefaultFontData { config: None }]);
+    // DPI scaling: enlarge widget metrics, rasterize fonts at physical size, and
+    // scale glyphs back to logical units so the UI is crisp and correctly sized.
+    imgui_context.style_mut().scale_all_sizes(hidpi);
+
+    // UI font (DPI-scaled), then Leland sized for the chosen staff space (kept
+    // alive for the whole run so the atlas references stay valid).
+    imgui_context.fonts().add_font(&[imgui::FontSource::DefaultFontData {
+        config: Some(imgui::FontConfig { size_pixels: 13.0 * hidpi, ..Default::default() }),
+    }]);
     let leland_bytes = std::fs::read("assets/Leland.otf").expect("assets/Leland.otf present");
     let mut ranges: Vec<u32> = vec![0x20, 0x7E];
     for g in tracken_core::smufl::Glyph::ALL {

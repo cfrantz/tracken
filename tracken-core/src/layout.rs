@@ -12,6 +12,8 @@
 //! spacing, flags rather than beams, noteheads stacked for chords. Beaming and
 //! optical spacing are later polish.
 
+use std::collections::BTreeMap;
+
 use num_rational::Rational64;
 
 use crate::clip::Clip;
@@ -31,6 +33,7 @@ const STAFF_GAP: f32 = 6.0; // vertical gap between staves
 const LEDGER_EXT: f32 = 0.3; // ledger overhang each side of a notehead
 const ACCIDENTAL_GAP: f32 = 0.25;
 const DOT_GAP: f32 = 0.3;
+const MIN_COL_GAP: f32 = 0.6; // minimum gap between onset columns when not time-driven
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -173,6 +176,42 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     Layout { width, staves }
 }
 
+/// Assign a notehead x (staff spaces) to each onset column across all voices.
+/// Notes at the same onset share a column (vertical alignment); columns start
+/// time-proportional but are pushed right so accidentals/noteheads never overlap.
+fn column_positions(staff: &Staff, m: &FontMetrics) -> BTreeMap<Rational64, f32> {
+    // Per onset: (left padding for accidentals, right extent of content).
+    let mut ext: BTreeMap<Rational64, (f32, f32)> = BTreeMap::new();
+    for v in staff.voices.values() {
+        for el in &v.elements {
+            let (left, right) = match el {
+                Element::Rest(_) => (MIN_COL_GAP, 1.2),
+                Element::Note(n) => {
+                    let (head, _, dots, _) = classify(n.duration.0);
+                    let nw = m.notehead_width(head);
+                    let has_acc = n.pitches.iter().any(|p| p.alter != 0);
+                    let left = if has_acc { m.accidental_w + ACCIDENTAL_GAP } else { MIN_COL_GAP };
+                    let right = nw + dots as f32 * DOT_GAP + 0.3;
+                    (left, right)
+                }
+            };
+            let e = ext.entry(el.onset().0).or_insert((0.0, 0.0));
+            e.0 = e.0.max(left);
+            e.1 = e.1.max(right);
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    let mut prev_right = NOTES_START;
+    for (onset, (left, right)) in &ext {
+        let prop = NOTES_START + (*onset.numer() as f32 / *onset.denom() as f32) * QUARTER_WIDTH;
+        let x = prop.max(prev_right + left);
+        out.insert(*onset, x);
+        prev_right = x + right;
+    }
+    out
+}
+
 /// Lay out a single staff (clef + all voices) over a clip of `length`.
 pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> StaffLayout {
     let mut glyphs = Vec::new();
@@ -185,10 +224,11 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> 
     let voice_count = staff.voices.len();
     let mut voices: Vec<&Voice> = staff.voices.values().collect();
     voices.sort_by_key(|v| v.index);
+    let columns = column_positions(staff, m);
 
     for v in voices {
         for el in &v.elements {
-            let x = NOTES_START + el.onset().as_quarters_f64() as f32 * QUARTER_WIDTH;
+            let x = columns.get(&el.onset().0).copied().unwrap_or(NOTES_START);
             match el {
                 Element::Rest(r) => {
                     let (glyph, y) = rest_glyph(r.duration);
@@ -248,7 +288,8 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> 
         }
     }
 
-    let width = NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH + 2.0;
+    let content_right = columns.values().copied().fold(NOTES_START, f32::max);
+    let width = (NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH).max(content_right) + 3.0;
     StaffLayout { width, glyphs, stems, ledgers, hit_rects }
 }
 
@@ -443,6 +484,30 @@ mod tests {
         // C4 is below the middle line -> stem up
         assert_eq!(sl.stems.len(), 1);
         assert!(sl.stems[0].y1 < sl.stems[0].y0, "up-stem rises (smaller y)");
+    }
+
+    #[test]
+    fn accidental_does_not_overlap_previous_note() {
+        // E5 eighth at 1.5, then F#5 quarter at 2.0 — close in time; the sharp
+        // must clear the E5 notehead (the bug this column-spacing pass fixes).
+        let e5 = Note::single(NoteId(1), MusicalTime::frac(3, 2), MusicalDuration::frac(1, 2), p(Step::E, 0, 5));
+        let fs5 = Note::single(NoteId(2), MusicalTime::quarters(2), MusicalDuration::quarters(1), p(Step::F, 1, 5));
+        let m = FontMetrics::default();
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![e5, fs5]), MusicalDuration::quarters(4), &m);
+
+        let e_head = sl
+            .glyphs
+            .iter()
+            .filter(|g| g.glyph == Glyph::NoteheadBlack)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        let acc = sl.glyphs.iter().find(|g| g.glyph == Glyph::AccidentalSharp).unwrap();
+        assert!(
+            acc.x >= e_head.x + m.notehead_black_w,
+            "sharp at {} overlaps previous notehead ending at {}",
+            acc.x,
+            e_head.x + m.notehead_black_w
+        );
     }
 
     #[test]
