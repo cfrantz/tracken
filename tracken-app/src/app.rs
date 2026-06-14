@@ -241,7 +241,7 @@ impl App {
     fn draw_overlays(&self, ui: &imgui::Ui, origin: [f32; 2]) {
         let dl = ui.get_window_draw_list();
         let space = self.space;
-        let cx = origin[0] + self.cursor_x_spaces() * space;
+        let cx = origin[0] + proportional_x(self.cursor) * space;
         let top = origin[1];
         let bot = origin[1] + self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(4.0) * space;
         dl.add_line([cx, top], [cx, bot], [0.9, 0.8, 0.3, 0.8]).thickness(1.0).build();
@@ -272,7 +272,7 @@ impl App {
             }
         }
         // empty space: snap the cursor to the grid
-        let q = ((rel[0] / space - 4.0) / 3.0).max(0.0) as f64;
+        let q = tracken_core::x_to_quarters(rel[0] / space).max(0.0);
         let step = self.grid.as_quarters_f64();
         let snapped = (q / step).round() * step;
         self.cursor = MusicalTime::frac((snapped * 720.0) as i64, 720);
@@ -393,25 +393,6 @@ impl App {
 
     fn pitch_for(&self, semitone: i32) -> Pitch {
         pitch_from_midi((self.base_octave as i32 + 1) * 12 + semitone)
-    }
-
-    fn active_staff_index(&self) -> usize {
-        self.comp
-            .clips
-            .get(&self.clip)
-            .and_then(|c| c.parts.get_index_of(&self.active_part))
-            .unwrap_or(0)
-    }
-
-    /// Cursor x in staff spaces — aligned to the active staff's column positions so
-    /// it lines up with the notes (and their selection boxes), not raw proportional x.
-    fn cursor_x_spaces(&self) -> f32 {
-        if let Some(ps) = self.layout.staves.get(self.active_staff_index()) {
-            if let Some((_, x)) = ps.staff.columns.iter().find(|(o, _)| *o == self.cursor) {
-                return *x;
-            }
-        }
-        proportional_x(self.cursor)
     }
 
     fn voice_indices(&self) -> Vec<u8> {

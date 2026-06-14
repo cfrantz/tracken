@@ -12,8 +12,6 @@
 //! spacing, flags rather than beams, noteheads stacked for chords. Beaming and
 //! optical spacing are later polish.
 
-use std::collections::BTreeMap;
-
 use num_rational::Rational64;
 
 use crate::clip::{Clip, MeterMap};
@@ -24,8 +22,11 @@ use crate::smufl::Glyph;
 use crate::staff::{Clef, Staff, Voice};
 use crate::timing::{MusicalDuration, MusicalTime};
 
-// Layout constants (staff spaces).
-const QUARTER_WIDTH: f32 = 3.0; // horizontal space per quarter note
+// Layout constants (staff spaces). Spacing is FIXED-GRID: x is a pure function of
+// onset (`proportional_x`), so notes, rests, barlines, grid, and cursor all share
+// one mapping and never reflow on edit. QUARTER_WIDTH is wide enough that adjacent
+// sixteenths (QUARTER_WIDTH/4 apart) clear a notehead.
+const QUARTER_WIDTH: f32 = 6.0; // horizontal space per quarter note
 const NOTES_START: f32 = 4.0; // x where note content begins (after the clef)
 const STEM_LENGTH: f32 = 3.5;
 const STAFF_HEIGHT: f32 = 4.0; // 4 spaces between the 5 lines
@@ -33,7 +34,6 @@ const STAFF_GAP: f32 = 6.0; // vertical gap between staves
 const LEDGER_EXT: f32 = 0.3; // ledger overhang each side of a notehead
 const ACCIDENTAL_GAP: f32 = 0.25;
 const DOT_GAP: f32 = 0.3;
-const MIN_COL_GAP: f32 = 0.6; // minimum gap between onset columns when not time-driven
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -149,9 +149,6 @@ pub struct StaffLayout {
     pub stems: Vec<StemLine>,
     pub ledgers: Vec<LedgerLine>,
     pub hit_rects: Vec<HitRect>,
-    /// Onset -> notehead x (staff spaces), so the editor's cursor can align to the
-    /// same (column-spaced) positions the notes use.
-    pub columns: Vec<(MusicalTime, f32)>,
     /// Auto-derived rest glyphs (kept separate so the renderer can hide them and
     /// they don't participate in hit-testing).
     pub rests: Vec<GlyphInstance>,
@@ -184,42 +181,6 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     Layout { width, staves }
 }
 
-/// Assign a notehead x (staff spaces) to each onset column across all voices.
-/// Notes at the same onset share a column (vertical alignment); columns start
-/// time-proportional but are pushed right so accidentals/noteheads never overlap.
-fn column_positions(staff: &Staff, m: &FontMetrics) -> BTreeMap<Rational64, f32> {
-    // Per onset: (left padding for accidentals, right extent of content).
-    let mut ext: BTreeMap<Rational64, (f32, f32)> = BTreeMap::new();
-    for v in staff.voices.values() {
-        for el in &v.elements {
-            let (left, right) = match el {
-                Element::Rest(_) => (MIN_COL_GAP, 1.2),
-                Element::Note(n) => {
-                    let (head, _, dots, _) = classify(n.duration.0);
-                    let nw = m.notehead_width(head);
-                    let has_acc = n.pitches.iter().any(|p| p.alter != 0);
-                    let left = if has_acc { m.accidental_w + ACCIDENTAL_GAP } else { MIN_COL_GAP };
-                    let right = nw + dots as f32 * DOT_GAP + 0.3;
-                    (left, right)
-                }
-            };
-            let e = ext.entry(el.onset().0).or_insert((0.0, 0.0));
-            e.0 = e.0.max(left);
-            e.1 = e.1.max(right);
-        }
-    }
-
-    let mut out = BTreeMap::new();
-    let mut prev_right = NOTES_START;
-    for (onset, (left, right)) in &ext {
-        let prop = NOTES_START + (*onset.numer() as f32 / *onset.denom() as f32) * QUARTER_WIDTH;
-        let x = prop.max(prev_right + left);
-        out.insert(*onset, x);
-        prev_right = x + right;
-    }
-    out
-}
-
 /// Lay out a single staff (clef + all voices) over a clip of `length`.
 pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
     let mut glyphs = Vec::new();
@@ -232,11 +193,10 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
     let voice_count = staff.voices.len();
     let mut voices: Vec<&Voice> = staff.voices.values().collect();
     voices.sort_by_key(|v| v.index);
-    let columns = column_positions(staff, m);
 
     for v in &voices {
         for el in &v.elements {
-            let x = columns.get(&el.onset().0).copied().unwrap_or(NOTES_START);
+            let x = proportional_x(el.onset());
             match el {
                 Element::Rest(r) => {
                     let (glyph, y) = rest_glyph(r.duration);
@@ -296,35 +256,32 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
         }
     }
 
-    // x for an onset: the column position if a note sits there, else proportional.
-    let x_at = |o: Rational64| -> f32 {
-        columns
-            .get(&o)
-            .copied()
-            .unwrap_or_else(|| NOTES_START + (*o.numer() as f32 / *o.denom() as f32) * QUARTER_WIDTH)
-    };
-
+    let end = MusicalTime(length.0);
     // Barlines: each measure start after the first, plus a final barline at the end.
-    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| x_at(s.0)).collect();
-    barlines.push(NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH);
+    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| proportional_x(*s)).collect();
+    barlines.push(proportional_x(end));
 
     // Auto-derived rests, per voice, filling gaps per the meter.
     let mut rests = Vec::new();
     for v in &voices {
         for (onset, glyph, y) in voice_rests(v, length, meter) {
-            rests.push(GlyphInstance { glyph, x: x_at(onset.0), y, voice: Some(v.index) });
+            rests.push(GlyphInstance { glyph, x: proportional_x(onset), y, voice: Some(v.index) });
         }
     }
 
-    let content_right = columns.values().copied().fold(NOTES_START, f32::max);
-    let width = (NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH).max(content_right) + 3.0;
-    let columns = columns.into_iter().map(|(onset, x)| (MusicalTime(onset), x)).collect();
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, columns, rests, barlines }
+    let width = proportional_x(end) + 3.0;
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines }
 }
 
-/// Time-proportional x (staff spaces) for an onset — used to draw the edit cursor.
+/// Fixed-grid x (staff spaces) for an onset — the single mapping notes, rests,
+/// barlines, the grid, and the cursor all use.
 pub fn proportional_x(onset: MusicalTime) -> f32 {
     NOTES_START + onset.as_quarters_f64() as f32 * QUARTER_WIDTH
+}
+
+/// Inverse of [`proportional_x`]: quarter-note position for an x (staff spaces).
+pub fn x_to_quarters(x: f32) -> f64 {
+    ((x - NOTES_START) / QUARTER_WIDTH) as f64
 }
 
 /// Vertical position (staff spaces, `y=0` top line) of a pitch in a clef.
@@ -629,27 +586,16 @@ mod tests {
     }
 
     #[test]
-    fn accidental_does_not_overlap_previous_note() {
-        // E5 eighth at 1.5, then F#5 quarter at 2.0 — close in time; the sharp
-        // must clear the E5 notehead (the bug this column-spacing pass fixes).
-        let e5 = Note::single(NoteId(1), MusicalTime::frac(3, 2), MusicalDuration::frac(1, 2), p(Step::E, 0, 5));
-        let fs5 = Note::single(NoteId(2), MusicalTime::quarters(2), MusicalDuration::quarters(1), p(Step::F, 1, 5));
-        let m = FontMetrics::default();
-        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![e5, fs5]), MusicalDuration::quarters(4), &MeterMap::default(), &m);
-
-        let e_head = sl
-            .glyphs
-            .iter()
-            .filter(|g| g.glyph == Glyph::NoteheadBlack)
-            .min_by(|a, b| a.x.total_cmp(&b.x))
-            .unwrap();
-        let acc = sl.glyphs.iter().find(|g| g.glyph == Glyph::AccidentalSharp).unwrap();
-        assert!(
-            acc.x >= e_head.x + m.notehead_black_w,
-            "sharp at {} overlaps previous notehead ending at {}",
-            acc.x,
-            e_head.x + m.notehead_black_w
-        );
+    fn fixed_grid_spacing_is_proportional() {
+        // Two sixteenths a 16th apart sit exactly proportional_x apart, regardless
+        // of neighbors (no column reflow).
+        let a = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::frac(1, 4), p(Step::C, 0, 5));
+        let b = Note::single(NoteId(2), MusicalTime::frac(1, 4), MusicalDuration::frac(1, 4), p(Step::C, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        let xs: Vec<f32> = sl.glyphs.iter().filter(|g| g.glyph == Glyph::NoteheadBlack).map(|g| g.x).collect();
+        assert_eq!(xs.len(), 2);
+        let expect = proportional_x(MusicalTime::frac(1, 4)) - proportional_x(MusicalTime::ZERO);
+        assert!(((xs[1] - xs[0]).abs() - expect).abs() < 1e-3);
     }
 
     #[test]
