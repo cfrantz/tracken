@@ -149,6 +149,9 @@ pub struct StaffLayout {
     pub stems: Vec<StemLine>,
     pub ledgers: Vec<LedgerLine>,
     pub hit_rects: Vec<HitRect>,
+    /// Onset -> notehead x (staff spaces), so the editor's cursor can align to the
+    /// same (column-spaced) positions the notes use.
+    pub columns: Vec<(MusicalTime, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -290,7 +293,8 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> 
 
     let content_right = columns.values().copied().fold(NOTES_START, f32::max);
     let width = (NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH).max(content_right) + 3.0;
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects }
+    let columns = columns.into_iter().map(|(onset, x)| (MusicalTime(onset), x)).collect();
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, columns }
 }
 
 /// Time-proportional x (staff spaces) for an onset — used to draw the edit cursor.
