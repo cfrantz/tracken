@@ -51,6 +51,13 @@ struct ClipNote {
     note: Note,
 }
 
+/// Canvas drag state (screen-relative coords).
+#[derive(Clone, Copy)]
+enum Interaction {
+    Idle,
+    Marquee { start: [f32; 2], cur: [f32; 2] },
+}
+
 pub struct App {
     comp: Composition,
     history: History,
@@ -73,6 +80,8 @@ pub struct App {
     show_grid: bool,
     selection: Vec<NoteId>,
     clipboard: Vec<ClipNote>,
+    interaction: Interaction,
+    press_note: Option<NoteId>,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -115,6 +124,8 @@ impl App {
             show_grid: true,
             selection: Vec::new(),
             clipboard: Vec::new(),
+            interaction: Interaction::Idle,
+            press_note: None,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -244,10 +255,67 @@ impl App {
 
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;
         let size = [self.layout.width * space + 24.0, height_spaces * space + 24.0];
-        if ui.invisible_button("canvas", size) {
-            let shift = ui.io().key_shift;
-            let mp = ui.io().mouse_pos;
-            self.on_click([mp[0] - origin[0], mp[1] - origin[1]], shift);
+        ui.invisible_button("canvas", size);
+
+        let shift = ui.io().key_shift;
+        let mp = ui.io().mouse_pos;
+        let rel = [mp[0] - origin[0], mp[1] - origin[1]];
+
+        if ui.is_item_activated() {
+            self.press_note = self.note_at(rel);
+            self.interaction = if self.press_note.is_some() {
+                Interaction::Idle
+            } else {
+                Interaction::Marquee { start: rel, cur: rel }
+            };
+        }
+        if ui.is_item_active() {
+            if let Interaction::Marquee { cur, .. } = &mut self.interaction {
+                *cur = rel;
+            }
+        }
+        if ui.is_item_deactivated() {
+            match self.interaction {
+                Interaction::Marquee { start, cur } => {
+                    let moved = (start[0] - cur[0]).abs() > 3.0 || (start[1] - cur[1]).abs() > 3.0;
+                    if moved {
+                        self.marquee_select(start, cur, shift);
+                    } else {
+                        if !shift {
+                            self.selection.clear();
+                        }
+                        self.set_cursor_from_x(rel[0]);
+                    }
+                }
+                Interaction::Idle => {
+                    if let Some(nid) = self.press_note {
+                        if shift {
+                            match self.selection.iter().position(|n| *n == nid) {
+                                Some(i) => {
+                                    self.selection.remove(i);
+                                }
+                                None => self.selection.push(nid),
+                            }
+                        } else {
+                            self.selection = vec![nid];
+                            self.select_note_onset(nid);
+                        }
+                    }
+                }
+            }
+            self.interaction = Interaction::Idle;
+            self.press_note = None;
+        }
+
+        // marquee rubber-band
+        if ui.is_item_active() {
+            if let Interaction::Marquee { start, cur } = self.interaction {
+                let a = [origin[0] + start[0].min(cur[0]), origin[1] + start[1].min(cur[1])];
+                let b = [origin[0] + start[0].max(cur[0]), origin[1] + start[1].max(cur[1])];
+                let dl = ui.get_window_draw_list();
+                dl.add_rect(a, b, [0.40, 0.60, 1.0, 0.15]).filled(true).build();
+                dl.add_rect(a, b, [0.50, 0.70, 1.0, 0.80]).build();
+            }
         }
     }
 
@@ -274,7 +342,8 @@ impl App {
         }
     }
 
-    fn on_click(&mut self, rel: [f32; 2], shift: bool) {
+    /// The note whose hit-rect contains `rel` (screen-relative px), if any.
+    fn note_at(&self, rel: [f32; 2]) -> Option<NoteId> {
         let space = self.space;
         for ps in &self.layout.staves {
             let oy = ps.y_offset * space;
@@ -282,26 +351,41 @@ impl App {
                 let x0 = h.x * space;
                 let y0 = oy + h.y * space;
                 if rel[0] >= x0 && rel[0] <= x0 + h.w * space && rel[1] >= y0 && rel[1] <= y0 + h.h * space {
-                    if shift {
-                        match self.selection.iter().position(|n| *n == h.note) {
-                            Some(i) => {
-                                self.selection.remove(i);
-                            }
-                            None => self.selection.push(h.note),
-                        }
-                    } else {
-                        self.selection = vec![h.note];
-                        self.select_note_onset(h.note);
-                    }
-                    return;
+                    return Some(h.note);
                 }
             }
         }
-        // empty space: clear selection and snap the cursor to the grid
-        if !shift {
+        None
+    }
+
+    /// Select all notes whose hit-rects intersect the drag rectangle `a..b`.
+    fn marquee_select(&mut self, a: [f32; 2], b: [f32; 2], add: bool) {
+        let space = self.space;
+        let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+        let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+        let mut hits = Vec::new();
+        for ps in &self.layout.staves {
+            let oy = ps.y_offset * space;
+            for h in &ps.staff.hit_rects {
+                let hx = h.x * space;
+                let hy = oy + h.y * space;
+                if hx < x1 && hx + h.w * space > x0 && hy < y1 && hy + h.h * space > y0 {
+                    hits.push(h.note);
+                }
+            }
+        }
+        if !add {
             self.selection.clear();
         }
-        let q = tracken_core::x_to_quarters(rel[0] / space).max(0.0);
+        for n in hits {
+            if !self.selection.contains(&n) {
+                self.selection.push(n);
+            }
+        }
+    }
+
+    fn set_cursor_from_x(&mut self, x_px: f32) {
+        let q = tracken_core::x_to_quarters(x_px / self.space).max(0.0);
         let step = self.grid.as_quarters_f64();
         let snapped = (q / step).round() * step;
         self.cursor = MusicalTime::frac((snapped * 720.0) as i64, 720);
