@@ -351,3 +351,62 @@ need a GUI home for control, but the notation does not fragment.
   metadata.
 - **A SoundFont (`.sf2`)** — `rustysynth` playback (v1 backend).
 - **Font Awesome 5 (free)** — UI toolbar / command icons (v5 preferred over newer releases).
+
+---
+
+## 5. Editor behavior
+
+Decisions from `docs/editor-behavior.md`.
+
+### Input model — modeless, with a keyboard split
+- A persistent **edit cursor** (onset + active staff + active voice); no hidden mode.
+- **Home row = one-octave piano** (Z=C, S=C♯, X=D, … M=B). **Shift+key = octave up,
+  Alt+key = octave down** (3-octave reach around an adjustable base octave).
+- **QWERTY + number rows and Ctrl/Cmd combos are reserved for commands/palette**
+  (e.g. number row = durations; Ctrl+C/X/V/Z conventional). Rule: **Ctrl held =
+  command context** (Shift/Alt are command modifiers); **bare Shift/Alt = octave**.
+
+### Chord / simultaneity — hold-to-chord
+- First key-down inserts at the cursor; keys pressed while any are held **stack at
+  the same onset**; the cursor advances by the duration when **all keys release**.
+- Single staff → chord in the active voice; VPG → auto-distribute across voices via
+  `occupancy::assign`, with rejection feedback past the member count.
+- A chord is **one undo step** (composite command).
+
+### Rests — auto-derived
+- Not stored; the layout engine derives rests to fill gaps per the meter. A
+  **show/hide rests** toggle controls glyph display.
+
+### Note editing & navigation
+- **Up/Down** transpose the selection (diatonic; modifier = chromatic).
+- **Left/Right** navigate note-to-note (selection) or move the cursor by the grid
+  (empty space).
+- Choosing a duration **retro-applies** to the selection; accidental toggle /
+  enharmonic respell / tie / delete.
+- A dedicated **snap-grid** setting (1/4 … 1/32), decoupled from entered duration.
+- Optional themeable **background grid** behind the staff.
+
+### Selection, clipboard, drag
+- **Range selection** (shift-click extend / marquee drag).
+- **Ctrl+C/X/V**: clipboard holds notes with onsets relative to the selection start
+  (and voice indices); paste re-bases onto the cursor as one composite command.
+- **Drag a selection**: vertical = transpose, horizontal = move in time
+  (preview-then-commit, one composite command on release).
+
+### Tuplets
+- Timing is already exact (rational durations); a tuplet adds a **display grouping**
+  (a span over consecutive elements with a shown ratio, e.g. 3:2). Entry: pick the
+  base duration, invoke a ratio; the next notes fill the bracketed group at scaled
+  durations and it auto-closes when the base span is filled.
+
+### Notation rendering scope (layout engine)
+Barlines + time signatures (from the meter map), clef/key changes (staff events),
+dynamics, **spanners** (ties, slurs, slides/gliss, hairpins, ottava 8va/8vb),
+tuplet brackets, and **beaming** (deferred polish).
+
+### Infrastructure these imply (to build before/with the features)
+- **Composite/transaction `Command`** — one undo step for chords, paste, drag-move.
+- **Spanner model** — a typed start→end span underlying ties/slurs/hairpins/gliss/ottava.
+- **Range selection + relative clipboard.**
+- **Canvas `Interaction` state machine** — `Idle / Marquee / DragNotes`, powering
+  range-select and drag-to-transpose/move (preview-then-commit).

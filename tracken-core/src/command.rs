@@ -10,7 +10,7 @@
 
 use crate::clip::Clip;
 use crate::composition::Composition;
-use crate::ids::{ClipId, PartId, PlacementId, TrackId, VoiceId};
+use crate::ids::{ClipId, NoteId, PartId, PlacementId, TrackId, VoiceId};
 use crate::note::{Element, Note};
 use crate::track::Track;
 
@@ -22,6 +22,24 @@ pub trait Command: std::fmt::Debug {
     fn label(&self) -> String;
 }
 
+/// Several commands applied/undone as one unit (chords, paste, drag-move).
+#[derive(Debug)]
+pub struct Composite {
+    pub label: String,
+    pub cmds: Vec<Box<dyn Command>>,
+}
+
+impl Command for Composite {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let mut inverses: Vec<Box<dyn Command>> = self.cmds.iter().map(|c| c.apply(comp)).collect();
+        inverses.reverse(); // undo applies in reverse order
+        Box::new(Composite { label: self.label.clone(), cmds: inverses })
+    }
+    fn label(&self) -> String {
+        self.label.clone()
+    }
+}
+
 struct Entry {
     /// Label of the original forward action (stable across undo/redo).
     label: String,
@@ -29,20 +47,56 @@ struct Entry {
     inverse: Box<dyn Command>,
 }
 
-/// Undo/redo history. Drive all edits through [`History::execute`].
+struct Txn {
+    label: String,
+    inverses: Vec<Box<dyn Command>>,
+}
+
+/// Undo/redo history. Drive all edits through [`History::execute`]. A transaction
+/// (`begin`/`commit`) groups several executed commands into one undo entry while
+/// applying each immediately (so edits are visible as they happen).
 #[derive(Default)]
 pub struct History {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    txn: Option<Txn>,
 }
 
 impl History {
-    /// Apply `cmd` and record it for undo, clearing the redo stack.
+    /// Apply `cmd`. If a transaction is open the inverse is collected into it;
+    /// otherwise it becomes its own undo entry (and clears the redo stack).
     pub fn execute(&mut self, comp: &mut Composition, cmd: Box<dyn Command>) {
         let label = cmd.label();
         let inverse = cmd.apply(comp);
-        self.undo.push(Entry { label, inverse });
+        match &mut self.txn {
+            Some(t) => t.inverses.push(inverse),
+            None => {
+                self.undo.push(Entry { label, inverse });
+                self.redo.clear();
+            }
+        }
+    }
+
+    /// Open a transaction; subsequent `execute`s are grouped under `label`.
+    pub fn begin(&mut self, label: &str) {
         self.redo.clear();
+        self.txn = Some(Txn { label: label.to_string(), inverses: Vec::new() });
+    }
+
+    /// Close the open transaction, pushing one undo entry (no-op if empty).
+    pub fn commit(&mut self) {
+        if let Some(t) = self.txn.take() {
+            if !t.inverses.is_empty() {
+                let mut inv = t.inverses;
+                inv.reverse();
+                let composite = Composite { label: t.label.clone(), cmds: inv };
+                self.undo.push(Entry { label: t.label, inverse: Box::new(composite) });
+            }
+        }
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        self.txn.is_some()
     }
 
     /// Undo the most recent action. Returns `false` if nothing to undo.
@@ -231,6 +285,35 @@ impl Command for RemoveNote {
     }
 }
 
+/// Replace a note (same id) with new contents — the basis for transpose, change
+/// duration, accidental toggle, tie, etc.
+#[derive(Debug)]
+pub struct SetNote {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub voice: VoiceId,
+    pub note: NoteId,
+    pub value: Note,
+}
+impl Command for SetNote {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let els = voice_elements(comp, self.clip, self.part, self.voice);
+        let pos = els
+            .iter()
+            .position(|e| matches!(e, Element::Note(n) if n.id == self.note))
+            .expect("note must exist");
+        let old = match &els[pos] {
+            Element::Note(n) => n.clone(),
+            Element::Rest(_) => unreachable!("matched a Note"),
+        };
+        els[pos] = Element::Note(self.value.clone());
+        Box::new(SetNote { clip: self.clip, part: self.part, voice: self.voice, note: self.note, value: old })
+    }
+    fn label(&self) -> String {
+        "Edit note".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +425,53 @@ mod tests {
             .map(|e| e.onset())
             .collect();
         assert_eq!(onsets, vec![MusicalTime::quarters(0), MusicalTime::quarters(1), MusicalTime::quarters(2)]);
+    }
+
+    #[test]
+    fn transaction_groups_into_one_undo() {
+        let (mut c, clip, part, voice) = comp_with_voice();
+        let mut h = History::default();
+        let onset = MusicalTime::quarters(0);
+        let dur = MusicalDuration::quarters(1);
+
+        h.begin("chord");
+        for step in [Step::C, Step::E, Step::G] {
+            let n = Note::single(c.ids.fresh(), onset, dur, Pitch::new(step, 0, 4));
+            h.execute(&mut c, Box::new(InsertNote { clip, part, voice, at: 0, note: n }));
+        }
+        h.commit();
+        assert_eq!(voice_elements(&mut c, clip, part, voice).len(), 3);
+
+        // one undo removes the whole chord; one redo restores it
+        assert!(h.undo(&mut c));
+        assert!(voice_elements(&mut c, clip, part, voice).is_empty());
+        assert!(h.redo(&mut c));
+        assert_eq!(voice_elements(&mut c, clip, part, voice).len(), 3);
+    }
+
+    #[test]
+    fn set_note_edits_and_round_trips() {
+        let (mut c, clip, part, voice) = comp_with_voice();
+        let id: NoteId = c.ids.fresh();
+        let n = Note::single(id, MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        let mut h = History::default();
+        h.execute(&mut c, Box::new(InsertNote { clip, part, voice, at: 0, note: n }));
+
+        let mut edited = match &voice_elements(&mut c, clip, part, voice)[0] {
+            Element::Note(n) => n.clone(),
+            _ => panic!(),
+        };
+        edited.pitches[0] = Pitch::new(Step::D, 0, 4);
+        h.execute(&mut c, Box::new(SetNote { clip, part, voice, note: id, value: edited }));
+        match &voice_elements(&mut c, clip, part, voice)[0] {
+            Element::Note(n) => assert_eq!(n.pitches[0].step, Step::D),
+            _ => panic!(),
+        }
+
+        h.undo(&mut c);
+        match &voice_elements(&mut c, clip, part, voice)[0] {
+            Element::Note(n) => assert_eq!(n.pitches[0].step, Step::C),
+            _ => panic!(),
+        }
     }
 }

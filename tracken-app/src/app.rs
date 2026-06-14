@@ -1,12 +1,18 @@
-//! Application state and the notation editor: render a clip, select notes,
-//! step-enter notes from a QWERTY piano with audition, and undo/redo. (Phase 3c.)
+//! Application state and the modeless notation editor (Phase 3d).
+//!
+//! A persistent edit cursor (onset + active part + active voice); the home row is
+//! a one-octave piano (Shift/Alt = octave up/down); the number row sets durations.
+//! Notes are entered hold-to-chord: keys held together stack at one onset and the
+//! cursor advances when all release — on a Single staff they form a chord in the
+//! active voice, on a VPG they auto-distribute across member voices. Editing verbs
+//! (transpose, navigate, set-duration, delete) and undo/redo round it out.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use imgui::Key;
 use indexmap::IndexMap;
-use tracken_core::command::{sorted_index, InsertNote, RemoveNote};
+use tracken_core::command::{sorted_index, InsertNote, RemoveNote, SetNote};
 use tracken_core::layout::{layout_clip, proportional_x, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
@@ -14,9 +20,8 @@ use tracken_engine::Engine;
 
 use crate::notation::{draw_layout, VoicePalette};
 
-/// QWERTY piano: (key, semitone offset from the base octave's C). Two rows give
-/// roughly two octaves; black keys are the home-row's upper letters.
-const PIANO: [(Key, i32); 21] = [
+/// Home-row piano: (key, semitone offset from the base octave's C).
+const HOME_ROW: [(Key, i32); 12] = [
     (Key::Z, 0),
     (Key::S, 1),
     (Key::X, 2),
@@ -29,15 +34,6 @@ const PIANO: [(Key, i32); 21] = [
     (Key::N, 9),
     (Key::J, 10),
     (Key::M, 11),
-    (Key::Q, 12),
-    (Key::W, 14),
-    (Key::E, 16),
-    (Key::R, 17),
-    (Key::T, 19),
-    (Key::Y, 21),
-    (Key::U, 23),
-    (Key::I, 24),
-    (Key::O, 26),
 ];
 
 struct AuditionNote {
@@ -60,11 +56,18 @@ pub struct App {
 
     // editor state
     cursor: MusicalTime,
-    duration: MusicalDuration,
-    base_octave: i8,
+    active_part: PartId,
     active_voice: u8,
-    selection: Option<NoteId>,
-    held: HashMap<i32, (u8, u8)>, // piano offset -> (channel, key) currently sounding
+    duration: MusicalDuration,
+    grid: MusicalDuration,
+    base_octave: i8,
+
+    // chord-in-progress state
+    held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
+    chord_onset: Option<MusicalTime>,
+    chord_single_note: Option<NoteId>,
+    chord_any: bool,
+
     status: String,
 }
 
@@ -72,6 +75,7 @@ impl App {
     pub fn new(leland: imgui::FontId, space: f32, metrics: FontMetrics, soundfont: &Path) -> Self {
         let comp = build_demo();
         let clip = *comp.clips.keys().next().unwrap();
+        let active_part = *comp.clips[&clip].parts.keys().next().unwrap();
         let layout = layout_clip(&comp.clips[&clip], &metrics);
 
         let (engine, status) = match Engine::new(compile(&comp), soundfont) {
@@ -90,21 +94,24 @@ impl App {
             palette: VoicePalette::default_palette(),
             engine,
             cursor: MusicalTime::ZERO,
-            duration: MusicalDuration::quarters(1),
-            base_octave: 4,
+            active_part,
             active_voice: 0,
-            selection: None,
+            duration: MusicalDuration::quarters(1),
+            grid: MusicalDuration::quarters(1),
+            base_octave: 4,
             held: HashMap::new(),
+            chord_onset: None,
+            chord_single_note: None,
+            chord_any: false,
             status,
         }
     }
 
     pub fn frame(&mut self, ui: &imgui::Ui) {
         self.handle_keys(ui);
-
         ui.window("Tracken")
             .position([20.0, 20.0], imgui::Condition::FirstUseEver)
-            .size([1100.0, 640.0], imgui::Condition::FirstUseEver)
+            .size([1100.0, 680.0], imgui::Condition::FirstUseEver)
             .build(|| {
                 self.transport_row(ui);
                 ui.separator();
@@ -113,6 +120,7 @@ impl App {
                 self.canvas(ui);
                 ui.separator();
                 ui.text_disabled(&self.status);
+                ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
             });
     }
 
@@ -152,27 +160,34 @@ impl App {
             ("16th", MusicalDuration::frac(1, 4)),
         ] {
             ui.same_line();
-            let selected = self.duration == dur;
-            if selected {
+            if self.duration == dur {
                 ui.text(format!("[{label}]"));
             } else if ui.button(label) {
-                self.duration = dur;
+                self.set_duration(dur);
             }
         }
 
-        ui.text("Voice:");
-        let indices: Vec<u8> = self
+        // Active part (staff) selector.
+        ui.text("Staff:");
+        let parts: Vec<(PartId, String)> = self
             .comp
             .clips
             .get(&self.clip)
-            .and_then(|c| c.parts.values().next())
-            .map(|p| {
-                let mut v: Vec<u8> = p.staff.voices.values().map(|v| v.index).collect();
-                v.sort_unstable();
-                v
-            })
+            .map(|c| c.parts.iter().map(|(id, p)| (*id, p.name.clone())).collect())
             .unwrap_or_default();
-        for idx in indices {
+        for (id, name) in parts {
+            ui.same_line();
+            if self.active_part == id {
+                ui.text(format!("[{name}]"));
+            } else if ui.button(&name) {
+                self.active_part = id;
+                self.active_voice = 0;
+            }
+        }
+
+        // Active voice selector (voices of the active part).
+        ui.text("Voice:");
+        for idx in self.voice_indices() {
             ui.same_line();
             if self.active_voice == idx {
                 ui.text(format!("[V{idx}]"));
@@ -180,7 +195,6 @@ impl App {
                 self.active_voice = idx;
             }
         }
-
         ui.same_line();
         ui.text(format!("  Oct {}", self.base_octave));
         ui.same_line();
@@ -197,9 +211,8 @@ impl App {
 
     fn canvas(&mut self, ui: &imgui::Ui) {
         let space = self.space;
-        let cursor_pos = ui.cursor_screen_pos();
-        let origin = [cursor_pos[0] + 12.0, cursor_pos[1] + 24.0];
-
+        let cp = ui.cursor_screen_pos();
+        let origin = [cp[0] + 12.0, cp[1] + 24.0];
         draw_layout(ui, self.leland, space, &self.layout, origin, &self.palette, &self.metrics);
         self.draw_overlays(ui, origin);
 
@@ -214,13 +227,12 @@ impl App {
     fn draw_overlays(&self, ui: &imgui::Ui, origin: [f32; 2]) {
         let dl = ui.get_window_draw_list();
         let space = self.space;
-        // edit cursor
         let cx = origin[0] + proportional_x(self.cursor) * space;
         let top = origin[1];
-        let bot = origin[1] + (self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(4.0)) * space;
+        let bot = origin[1] + self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(4.0) * space;
         dl.add_line([cx, top], [cx, bot], [0.9, 0.8, 0.3, 0.8]).thickness(1.0).build();
-        // selection highlight
-        if let Some(sel) = self.selection {
+
+        if let Some(sel) = self.selected_note() {
             for ps in &self.layout.staves {
                 let oy = origin[1] + ps.y_offset * space;
                 for h in ps.staff.hit_rects.iter().filter(|h| h.note == sel) {
@@ -234,30 +246,45 @@ impl App {
 
     fn on_click(&mut self, rel: [f32; 2]) {
         let space = self.space;
-        // select a note under the cursor, else move the edit cursor to the click x
         for ps in &self.layout.staves {
             let oy = ps.y_offset * space;
             for h in &ps.staff.hit_rects {
                 let x0 = h.x * space;
                 let y0 = oy + h.y * space;
                 if rel[0] >= x0 && rel[0] <= x0 + h.w * space && rel[1] >= y0 && rel[1] <= y0 + h.h * space {
-                    self.selection = Some(h.note);
+                    self.select_note_onset(h.note);
                     return;
                 }
             }
         }
-        // snap cursor to the nearest grid position (by current duration)
-        let q = ((rel[0] / space - 4.0) / 3.0).max(0.0); // inverse of proportional_x
-        let step = self.duration.as_quarters_f64();
-        let snapped = (q as f64 / step).round() * step;
+        // empty space: snap the cursor to the grid
+        let q = ((rel[0] / space - 4.0) / 3.0).max(0.0) as f64;
+        let step = self.grid.as_quarters_f64();
+        let snapped = (q / step).round() * step;
         self.cursor = MusicalTime::frac((snapped * 720.0) as i64, 720);
-        self.selection = None;
+    }
+
+    /// Move the cursor onto a clicked note (set onset/part/voice to it).
+    fn select_note_onset(&mut self, note: NoteId) {
+        if let Some(clip) = self.comp.clips.get(&self.clip) {
+            for (pid, part) in &clip.parts {
+                for v in part.staff.voices.values() {
+                    if let Some(Element::Note(n)) = v.elements.iter().find(|e| matches!(e, Element::Note(n) if n.id == note)) {
+                        self.active_part = *pid;
+                        self.active_voice = v.index;
+                        self.cursor = n.onset;
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     fn handle_keys(&mut self, ui: &imgui::Ui) {
-        let io = ui.io();
-        let ctrl = io.key_ctrl;
-        let shift = io.key_shift;
+        let (ctrl, shift, alt) = {
+            let io = ui.io();
+            (io.key_ctrl, io.key_shift, io.key_alt)
+        };
 
         if ctrl {
             if ui.is_key_pressed(Key::Z) {
@@ -270,49 +297,118 @@ impl App {
             if ui.is_key_pressed(Key::Y) {
                 self.redo();
             }
-            return; // don't treat ctrl-combos as piano input
+            return; // command context: don't treat as piano/duration
         }
 
+        for (k, dur) in [
+            (Key::Alpha1, MusicalDuration::quarters(4)),
+            (Key::Alpha2, MusicalDuration::quarters(2)),
+            (Key::Alpha3, MusicalDuration::quarters(1)),
+            (Key::Alpha4, MusicalDuration::frac(1, 2)),
+            (Key::Alpha5, MusicalDuration::frac(1, 4)),
+        ] {
+            if ui.is_key_pressed(k) {
+                self.set_duration(dur);
+            }
+        }
+
+        if ui.is_key_pressed(Key::UpArrow) {
+            self.transpose_selected(true, shift);
+        }
+        if ui.is_key_pressed(Key::DownArrow) {
+            self.transpose_selected(false, shift);
+        }
         if ui.is_key_pressed(Key::LeftArrow) {
-            let back = MusicalTime(self.cursor.0 - self.duration.0);
-            self.cursor = if back < MusicalTime::ZERO { MusicalTime::ZERO } else { back };
+            self.navigate(false);
         }
         if ui.is_key_pressed(Key::RightArrow) {
-            self.cursor = MusicalTime(self.cursor.0 + self.duration.0);
+            self.navigate(true);
         }
         if ui.is_key_pressed(Key::Backspace) || ui.is_key_pressed(Key::Delete) {
             self.delete_selected();
         }
 
-        // piano: insert on press (audition note-on), note-off on release
-        for (key, offset) in PIANO {
+        let oct = if shift {
+            12
+        } else if alt {
+            -12
+        } else {
+            0
+        };
+        for (key, semi) in HOME_ROW {
             if ui.is_key_pressed(key) {
-                let pitch = self.pitch_for(offset);
-                if let Some(a) = self.insert(pitch) {
+                if self.held.is_empty() {
+                    self.history.begin("input");
+                    self.chord_onset = Some(self.cursor);
+                    self.chord_single_note = None;
+                    self.chord_any = false;
+                }
+                let onset = self.chord_onset.unwrap_or(self.cursor);
+                let pitch = self.pitch_for(semi + oct);
+                if let Some(a) = self.add_chord_note(onset, pitch) {
+                    self.chord_any = true;
                     if let Some(e) = &mut self.engine {
                         e.send_live(a.channel, PerfMsg::Program { bank: a.bank, program: a.program });
                         e.send_live(a.channel, PerfMsg::NoteOn { key: a.key, velocity: 90 });
                     }
-                    self.held.insert(offset, (a.channel, a.key));
+                    self.held.insert(semi, (a.channel, a.key));
                 }
             }
             if ui.is_key_released(key) {
-                if let Some((ch, k)) = self.held.remove(&offset) {
+                if let Some((ch, k)) = self.held.remove(&semi) {
                     if let Some(e) = &mut self.engine {
                         e.send_live(ch, PerfMsg::NoteOff { key: k });
                     }
                 }
             }
         }
+
+        // chord group ended (all keys released)
+        if self.held.is_empty() && self.chord_onset.is_some() {
+            if self.history.in_transaction() {
+                self.history.commit();
+            }
+            let onset = self.chord_onset.take().unwrap();
+            if self.chord_any {
+                self.cursor = onset + self.duration;
+            }
+            self.chord_single_note = None;
+            self.chord_any = false;
+        }
     }
 
-    fn pitch_for(&self, offset: i32) -> Pitch {
-        let midi = (self.base_octave as i32 + 1) * 12 + offset;
-        pitch_from_midi(midi)
+    fn pitch_for(&self, semitone: i32) -> Pitch {
+        pitch_from_midi((self.base_octave as i32 + 1) * 12 + semitone)
     }
 
-    fn first_part(&self) -> Option<PartId> {
-        self.comp.clips.get(&self.clip)?.parts.keys().next().copied()
+    fn voice_indices(&self) -> Vec<u8> {
+        self.comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&self.active_part))
+            .map(|p| {
+                let mut v: Vec<u8> = p.staff.voices.values().map(|v| v.index).collect();
+                v.sort_unstable();
+                v
+            })
+            .unwrap_or_default()
+    }
+
+    fn voice_id_for_index(&self, idx: u8) -> Option<VoiceId> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        let part = clip.parts.get(&self.active_part)?;
+        part.staff.voices.iter().find(|(_, v)| v.index == idx).map(|(id, _)| *id)
+    }
+
+    fn selected_note(&self) -> Option<NoteId> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        let part = clip.parts.get(&self.active_part)?;
+        let vid = self.voice_id_for_index(self.active_voice)?;
+        let v = part.staff.voices.get(&vid)?;
+        v.elements.iter().find_map(|e| match e {
+            Element::Note(n) if n.onset == self.cursor => Some(n.id),
+            _ => None,
+        })
     }
 
     fn bound_track(&self, part: PartId) -> Option<TrackId> {
@@ -320,81 +416,129 @@ impl App {
         clip.default_binding.iter().find(|b| b.part == part).map(|b| b.track)
     }
 
-    /// Decide the target voice for an insert: active voice on a Single track,
-    /// occupancy-assigned on a VPG (rejection -> Err with reason).
-    fn resolve_voice(&self, part: PartId, onset: MusicalTime, dur: MusicalDuration) -> Result<VoiceId, String> {
-        let clip = self.comp.clips.get(&self.clip).ok_or("no clip")?;
-        let staff = &clip.parts.get(&part).ok_or("no part")?.staff;
-        let track = self.bound_track(part).and_then(|t| self.comp.tracks.get(&t));
+    fn add_chord_note(&mut self, onset: MusicalTime, pitch: Pitch) -> Option<AuditionNote> {
+        let part = self.active_part;
+        let track_id = self.bound_track(part)?;
+        let (is_vpg, members) = match self.comp.tracks.get(&track_id).map(|t| &t.backing) {
+            Some(TrackBacking::Vpg(v)) => (true, v.members.len() as u8),
+            _ => (false, 0),
+        };
 
-        let idx = match track.map(|t| &t.backing) {
-            Some(TrackBacking::Vpg(vpg)) => match assign(staff, vpg.members.len() as u8, onset, dur) {
+        // Choose the target voice.
+        let vidx = if is_vpg {
+            let staff = &self.comp.clips.get(&self.clip)?.parts.get(&part)?.staff;
+            match assign(staff, members, onset, self.duration) {
                 VoiceAssignment::Assign(vi) => vi,
                 VoiceAssignment::Rejected(_) => {
-                    return Err(format!("no free voice at {:.2}q", onset.as_quarters_f64()))
+                    self.status = format!("VPG full at {:.2}q", onset.as_quarters_f64());
+                    return None;
                 }
-            },
-            _ => self.active_voice,
-        };
-        staff
-            .voices
-            .iter()
-            .find(|(_, v)| v.index == idx)
-            .map(|(id, _)| *id)
-            .ok_or_else(|| format!("voice {idx} not present"))
-    }
-
-    fn insert(&mut self, pitch: Pitch) -> Option<AuditionNote> {
-        let part = self.first_part()?;
-        let onset = self.cursor;
-        let dur = self.duration;
-        let voice = match self.resolve_voice(part, onset, dur) {
-            Ok(v) => v,
-            Err(e) => {
-                self.status = e;
-                return None;
             }
+        } else {
+            self.active_voice
         };
+        let vid = self.voice_id_for_index(vidx)?;
+        let audition = self.audition_for(track_id, vidx, pitch);
 
-        let audition = self.audition_for(part, voice, pitch);
-
-        let note_id: NoteId = self.comp.ids.fresh();
-        let note = Note::single(note_id, onset, dur, pitch);
-        let at = {
-            let els = &self.comp.clips[&self.clip].parts[&part].staff.voices[&voice].elements;
-            sorted_index(els, onset)
-        };
-        self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice, at, note }));
-        self.selection = Some(note_id);
-        self.cursor = MusicalTime(onset.0 + dur.0);
-        self.status = format!("inserted {:?}", pitch.step);
+        if is_vpg {
+            let note = Note::single(self.comp.ids.fresh(), onset, self.duration, pitch);
+            let at = self.sorted_at(part, vid, onset);
+            self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
+        } else if let Some(nid) = self.chord_single_note {
+            // accumulate into the existing chord note on a Single staff
+            if let Some(mut note) = self.note_clone(part, vid, nid) {
+                if !note.pitches.iter().any(|p| p.midi() == pitch.midi()) {
+                    note.pitches.push(pitch);
+                    self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+                }
+            }
+        } else {
+            let id: NoteId = self.comp.ids.fresh();
+            let note = Note::single(id, onset, self.duration, pitch);
+            let at = self.sorted_at(part, vid, onset);
+            self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
+            self.chord_single_note = Some(id);
+        }
+        self.status = format!("note {:?}{}", pitch.step, pitch.octave);
         self.recompute();
         audition
     }
 
-    fn delete_selected(&mut self) {
-        let Some(sel) = self.selection else { return };
-        let Some(part) = self.first_part() else { return };
-        // find which voice holds the note
-        let voice = self.comp.clips.get(&self.clip).and_then(|c| {
-            c.parts.get(&part).and_then(|p| {
-                p.staff.voices.iter().find_map(|(id, v)| {
-                    v.elements
-                        .iter()
-                        .any(|e| matches!(e, Element::Note(n) if n.id == sel))
-                        .then_some(*id)
-                })
-            })
-        });
-        if let Some(voice) = voice {
-            self.history.execute(
-                &mut self.comp,
-                Box::new(RemoveNote { clip: self.clip, part, voice, note: sel }),
-            );
-            self.selection = None;
-            self.status = "deleted note".into();
-            self.recompute();
+    fn sorted_at(&self, part: PartId, vid: VoiceId, onset: MusicalTime) -> usize {
+        self.comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&part))
+            .and_then(|p| p.staff.voices.get(&vid))
+            .map(|v| sorted_index(&v.elements, onset))
+            .unwrap_or(0)
+    }
+
+    fn note_clone(&self, part: PartId, vid: VoiceId, nid: NoteId) -> Option<Note> {
+        let v = self.comp.clips.get(&self.clip)?.parts.get(&part)?.staff.voices.get(&vid)?;
+        v.elements.iter().find_map(|e| match e {
+            Element::Note(n) if n.id == nid => Some(n.clone()),
+            _ => None,
+        })
+    }
+
+    fn set_duration(&mut self, dur: MusicalDuration) {
+        self.duration = dur;
+        if let Some(nid) = self.selected_note() {
+            if let Some(vid) = self.voice_id_for_index(self.active_voice) {
+                if let Some(mut note) = self.note_clone(self.active_part, vid, nid) {
+                    note.duration = dur;
+                    let part = self.active_part;
+                    self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+                    self.recompute();
+                }
+            }
         }
+    }
+
+    fn transpose_selected(&mut self, up: bool, chromatic: bool) {
+        let Some(nid) = self.selected_note() else { return };
+        let Some(vid) = self.voice_id_for_index(self.active_voice) else { return };
+        let Some(mut note) = self.note_clone(self.active_part, vid, nid) else { return };
+        for p in note.pitches.iter_mut() {
+            *p = transpose_pitch(*p, up, chromatic);
+        }
+        let part = self.active_part;
+        self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+        self.recompute();
+    }
+
+    fn navigate(&mut self, forward: bool) {
+        let onsets: Vec<MusicalTime> = self
+            .comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&self.active_part))
+            .and_then(|p| self.voice_id_for_index(self.active_voice).and_then(|vid| p.staff.voices.get(&vid)))
+            .map(|v| v.elements.iter().map(|e| e.onset()).collect())
+            .unwrap_or_default();
+
+        if forward {
+            if let Some(next) = onsets.iter().filter(|o| **o > self.cursor).min() {
+                self.cursor = *next;
+            } else {
+                self.cursor = self.cursor + self.grid;
+            }
+        } else if let Some(prev) = onsets.iter().filter(|o| **o < self.cursor).max() {
+            self.cursor = *prev;
+        } else {
+            let back = MusicalTime(self.cursor.0 - self.grid.0);
+            self.cursor = if back < MusicalTime::ZERO { MusicalTime::ZERO } else { back };
+        }
+    }
+
+    fn delete_selected(&mut self) {
+        let Some(nid) = self.selected_note() else { return };
+        let Some(vid) = self.voice_id_for_index(self.active_voice) else { return };
+        let part = self.active_part;
+        self.history.execute(&mut self.comp, Box::new(RemoveNote { clip: self.clip, part, voice: vid, note: nid }));
+        self.status = "deleted".into();
+        self.recompute();
     }
 
     fn undo(&mut self) {
@@ -420,25 +564,43 @@ impl App {
         }
     }
 
-    fn audition_for(&self, part: PartId, voice: VoiceId, pitch: Pitch) -> Option<AuditionNote> {
-        let clip = self.comp.clips.get(&self.clip)?;
-        let track_id = self.bound_track(part)?;
+    fn audition_for(&self, track_id: TrackId, voice_index: u8, pitch: Pitch) -> Option<AuditionNote> {
         let track = self.comp.tracks.get(&track_id)?;
-        let voice_index = clip.parts.get(&part)?.staff.voices.get(&voice)?.index;
         let channel = match &track.backing {
             TrackBacking::Single(cs) => cs.midi_channel,
             TrackBacking::Vpg(vpg) => vpg.members.get(voice_index as usize)?.channel.midi_channel,
         };
-        let instrument = self.comp.instruments.get(&track.instrument);
-        let (bank, program) = instrument
+        let (bank, program) = self
+            .comp
+            .instruments
+            .get(&track.instrument)
             .and_then(|i| i.articulations.get(&i.default_articulation).map(|a| (a.midi.bank, a.midi.program)))
             .unwrap_or((0, 0));
         Some(AuditionNote { channel, key: pitch.midi().clamp(0, 127) as u8, bank, program })
     }
 }
 
+fn transpose_pitch(p: Pitch, up: bool, chromatic: bool) -> Pitch {
+    if chromatic {
+        pitch_from_midi(p.midi() + if up { 1 } else { -1 })
+    } else {
+        let d = p.diatonic() + if up { 1 } else { -1 };
+        let octave = d.div_euclid(7) as i8;
+        let step = match d.rem_euclid(7) {
+            0 => Step::C,
+            1 => Step::D,
+            2 => Step::E,
+            3 => Step::F,
+            4 => Step::G,
+            5 => Step::A,
+            _ => Step::B,
+        };
+        Pitch { step, alter: p.alter, octave, cents: p.cents }
+    }
+}
+
 fn pitch_from_midi(midi: i32) -> Pitch {
-    let octave = (midi / 12 - 1) as i8;
+    let octave = (midi.div_euclid(12) - 1) as i8;
     let (step, alter) = match midi.rem_euclid(12) {
         0 => (Step::C, 0),
         1 => (Step::C, 1),
@@ -460,32 +622,56 @@ fn mk_note(ids: &mut IdGen, onset: MusicalTime, dur: MusicalDuration, step: Step
     Element::Note(Note::single(ids.fresh(), onset, dur, Pitch::new(step, alter, oct)))
 }
 
-/// A small demo clip: two color-coded voices on a treble staff, exercising
-/// accidentals, a ledger note, and assorted durations.
+/// Demo with two staves: a Single-backed piano part (two voices) and a VPG-backed
+/// chip part (two empty pulse voices) for exercising auto-assign / rejection.
 fn build_demo() -> Composition {
     let mut c = Composition::new();
     c.meta.title = "demo".into();
 
-    let art: ArticulationId = c.ids.fresh();
-    let mut arts = IndexMap::new();
-    arts.insert(
-        art,
-        Articulation {
-            name: "normal".into(),
-            trigger: ArticulationTrigger::Default,
-            midi: MidiArticulation { bank: 0, program: 0 },
-        },
-    );
-    let inst: InstrumentId = c.ids.fresh();
-    c.instruments.insert(inst, Instrument { name: "Piano".into(), default_articulation: art, articulations: arts });
+    let backend = BackendId(0);
 
-    let track: TrackId = c.ids.fresh();
+    let mk_inst = |c: &mut Composition, name: &str, program: u8| -> InstrumentId {
+        let art: ArticulationId = c.ids.fresh();
+        let mut arts = IndexMap::new();
+        arts.insert(
+            art,
+            Articulation {
+                name: "normal".into(),
+                trigger: ArticulationTrigger::Default,
+                midi: MidiArticulation { bank: 0, program },
+            },
+        );
+        let id: InstrumentId = c.ids.fresh();
+        c.instruments.insert(id, Instrument { name: name.into(), default_articulation: art, articulations: arts });
+        id
+    };
+
+    let piano_inst = mk_inst(&mut c, "Piano", 0);
+    let chip_inst = mk_inst(&mut c, "Chip", 80); // square lead
+
+    let piano_track: TrackId = c.ids.fresh();
     c.tracks.insert(
-        track,
+        piano_track,
         Track {
             name: "Piano".into(),
-            instrument: inst,
-            backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 0 }),
+            instrument: piano_inst,
+            backing: TrackBacking::Single(ChannelSpec { backend, midi_channel: 0 }),
+            state: Default::default(),
+        },
+    );
+
+    let chip_track: TrackId = c.ids.fresh();
+    c.tracks.insert(
+        chip_track,
+        Track {
+            name: "Chip".into(),
+            instrument: chip_inst,
+            backing: TrackBacking::Vpg(VirtualPolyphonyGroup {
+                members: vec![
+                    VpgMember { channel: ChannelSpec { backend, midi_channel: 1 }, label: "Pulse 1".into(), color: Color::rgb(0.40, 0.60, 1.0), caps: Default::default() },
+                    VpgMember { channel: ChannelSpec { backend, midi_channel: 2 }, label: "Pulse 2".into(), color: Color::rgb(1.0, 0.62, 0.20), caps: Default::default() },
+                ],
+            }),
             state: Default::default(),
         },
     );
@@ -494,29 +680,34 @@ fn build_demo() -> Composition {
     let e = MusicalDuration::frac(1, 2);
     let h = MusicalDuration::quarters(2);
 
-    // Voice 0 (upper): a melody with an accidental and an eighth pair.
+    // Piano part: two voices.
     let mut v0 = Voice::new(0);
     v0.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(0), q, Step::C, 0, 5));
     v0.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(1), e, Step::D, 0, 5));
     v0.elements.push(mk_note(&mut c.ids, MusicalTime::frac(3, 2), e, Step::E, 0, 5));
-    v0.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(2), q, Step::F, 1, 5)); // F#5
+    v0.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(2), q, Step::F, 1, 5));
     v0.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(3), q, Step::G, 0, 5));
-
-    // Voice 1 (lower): half notes incl. a ledger-line middle C.
     let mut v1 = Voice::new(1);
     v1.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(0), h, Step::C, 0, 4));
     v1.elements.push(mk_note(&mut c.ids, MusicalTime::quarters(2), h, Step::E, 0, 4));
 
-    let mut voices = IndexMap::new();
-    let vid0: VoiceId = c.ids.fresh();
-    let vid1: VoiceId = c.ids.fresh();
-    voices.insert(vid0, v0);
-    voices.insert(vid1, v1);
-    let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+    let mut piano_voices = IndexMap::new();
+    let (pv0, pv1) = (c.ids.fresh::<VoiceId>(), c.ids.fresh::<VoiceId>());
+    piano_voices.insert(pv0, v0);
+    piano_voices.insert(pv1, v1);
+    let piano_part: PartId = c.ids.fresh();
 
-    let part: PartId = c.ids.fresh();
+    // Chip part: two empty voices, one per VPG member.
+    let mut chip_voices = IndexMap::new();
+    let (cv0, cv1) = (c.ids.fresh::<VoiceId>(), c.ids.fresh::<VoiceId>());
+    chip_voices.insert(cv0, Voice::new(0));
+    chip_voices.insert(cv1, Voice::new(1));
+    let chip_part: PartId = c.ids.fresh();
+
     let mut parts = IndexMap::new();
-    parts.insert(part, Part { name: "Piano".into(), kind: PartKind::Pitched, voice_count: 2, staff });
+    parts.insert(piano_part, Part { name: "Piano".into(), kind: PartKind::Pitched, voice_count: 2, staff: Staff { clef: Clef::Treble, voices: piano_voices, ..Default::default() } });
+    parts.insert(chip_part, Part { name: "Chip".into(), kind: PartKind::Pitched, voice_count: 2, staff: Staff { clef: Clef::Treble, voices: chip_voices, ..Default::default() } });
+
     let clip: ClipId = c.ids.fresh();
     c.clips.insert(
         clip,
@@ -525,14 +716,24 @@ fn build_demo() -> Composition {
             meter_map: MeterMap::default(),
             length: MusicalDuration::quarters(4),
             parts,
-            default_binding: vec![DefaultBind { part, track }],
+            default_binding: vec![
+                DefaultBind { part: piano_part, track: piano_track },
+                DefaultBind { part: chip_part, track: chip_track },
+            ],
         },
     );
 
     let pl: PlacementId = c.ids.fresh();
     c.arrangement.placements.insert(
         pl,
-        Placement { clip, start: MusicalTime::quarters(0), bindings: vec![PartBinding { part, track, transpose: 0 }] },
+        Placement {
+            clip,
+            start: MusicalTime::quarters(0),
+            bindings: vec![
+                PartBinding { part: piano_part, track: piano_track, transpose: 0 },
+                PartBinding { part: chip_part, track: chip_track, transpose: 0 },
+            ],
+        },
     );
 
     c

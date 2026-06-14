@@ -26,7 +26,7 @@ pub mod track;
 pub use arrangement::{Arrangement, PartBinding, Placement};
 pub use backend::{Backend, BackendKind};
 pub use clip::{Clip, DefaultBind, MeterMap, MeterPoint, Part, PartKind};
-pub use command::{Command, History};
+pub use command::{Command, Composite, History};
 pub use compile::{compile, lower_note, seconds_at};
 pub use composition::{Composition, ProjectMeta};
 pub use perf::{PerfEvent, PerfMsg, Performance};
