@@ -27,7 +27,7 @@ use crate::timing::{MusicalDuration, MusicalTime};
 // one mapping and never reflow on edit. QUARTER_WIDTH is wide enough that adjacent
 // sixteenths (QUARTER_WIDTH/4 apart) clear a notehead.
 const QUARTER_WIDTH: f32 = 6.0; // horizontal space per quarter note
-const NOTES_START: f32 = 4.0; // x where note content begins (after the clef)
+const NOTES_START: f32 = 6.0; // x where note content begins (after clef + time signature)
 const STEM_LENGTH: f32 = 3.5;
 const STAFF_HEIGHT: f32 = 4.0; // 4 spaces between the 5 lines
 const STAFF_GAP: f32 = 6.0; // vertical gap between staves
@@ -36,7 +36,7 @@ const ACCIDENTAL_GAP: f32 = 0.25;
 const DOT_GAP: f32 = 0.3;
 const BEAM_GAP: f32 = 0.75; // center-to-center spacing between stacked beams
 const BEAMLET: f32 = 1.0; // partial-beam stub length
-const TS_X: f32 = 2.0; // x of the initial time signature (after the clef)
+const TS_X: f32 = 3.3; // x of the initial time signature (clear of the clef, ~2.56 wide)
 const TS_DIGIT_W: f32 = 1.7; // time-signature digit advance
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
