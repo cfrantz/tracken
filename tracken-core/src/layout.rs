@@ -22,7 +22,7 @@ use crate::note::Element;
 use crate::pitch::Pitch;
 use crate::smufl::Glyph;
 use crate::staff::{Clef, Staff, Voice};
-use crate::timing::MusicalDuration;
+use crate::timing::{MusicalDuration, MusicalTime};
 
 // Layout constants (staff spaces).
 const QUARTER_WIDTH: f32 = 3.0; // horizontal space per quarter note
@@ -291,6 +291,11 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, m: &FontMetrics) -> 
     let content_right = columns.values().copied().fold(NOTES_START, f32::max);
     let width = (NOTES_START + length.as_quarters_f64() as f32 * QUARTER_WIDTH).max(content_right) + 3.0;
     StaffLayout { width, glyphs, stems, ledgers, hit_rects }
+}
+
+/// Time-proportional x (staff spaces) for an onset — used to draw the edit cursor.
+pub fn proportional_x(onset: MusicalTime) -> f32 {
+    NOTES_START + onset.as_quarters_f64() as f32 * QUARTER_WIDTH
 }
 
 /// Vertical position (staff spaces, `y=0` top line) of a pitch in a clef.
