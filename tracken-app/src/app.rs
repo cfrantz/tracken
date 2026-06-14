@@ -249,6 +249,10 @@ impl App {
             self.base_octave = (self.base_octave + 1).min(8);
         }
         ui.same_line();
+        if ui.button("Tie") {
+            self.toggle_tie();
+        }
+        ui.same_line();
         ui.checkbox("Rests", &mut self.show_rests);
         ui.same_line();
         ui.checkbox("Grid", &mut self.show_grid);
@@ -511,6 +515,9 @@ impl App {
         }
         if ui.is_key_pressed_no_repeat(Key::Backspace) || ui.is_key_pressed_no_repeat(Key::Delete) {
             self.delete_selected();
+        }
+        if ui.is_key_pressed_no_repeat(Key::T) {
+            self.toggle_tie();
         }
 
         let oct = if shift {
@@ -889,6 +896,23 @@ impl App {
         self.delete_notes(&targets, "delete");
         self.selection.clear();
         self.status = "deleted".into();
+    }
+
+    /// Toggle tie-to-next on the target notes.
+    fn toggle_tie(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.history.begin("tie");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                note.tie_to_next = !note.tie_to_next;
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
     }
 
     fn undo(&mut self) {

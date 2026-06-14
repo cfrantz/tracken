@@ -16,7 +16,7 @@ use num_rational::Rational64;
 
 use crate::clip::{Clip, MeterMap};
 use crate::ids::NoteId;
-use crate::note::Element;
+use crate::note::{Element, Note};
 use crate::pitch::Pitch;
 use crate::smufl::Glyph;
 use crate::staff::{Clef, Staff, Voice};
@@ -36,6 +36,8 @@ const ACCIDENTAL_GAP: f32 = 0.25;
 const DOT_GAP: f32 = 0.3;
 const BEAM_GAP: f32 = 0.75; // center-to-center spacing between stacked beams
 const BEAMLET: f32 = 1.0; // partial-beam stub length
+const TS_X: f32 = 2.0; // x of the initial time signature (after the clef)
+const TS_DIGIT_W: f32 = 1.7; // time-signature digit advance
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -143,6 +145,16 @@ pub struct BeamLine {
     pub voice: u8,
 }
 
+/// A tie arc between two noteheads at the same pitch `y`; `up` bows above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TieArc {
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
+    pub up: bool,
+    pub voice: u8,
+}
+
 /// Internal: a note that needs a stem, pending beam grouping.
 struct StemCand {
     voice: u8,
@@ -178,6 +190,8 @@ pub struct StaffLayout {
     pub barlines: Vec<f32>,
     /// Beams connecting beamed stem runs.
     pub beams: Vec<BeamLine>,
+    /// Tie arcs between same-pitch noteheads.
+    pub ties: Vec<TieArc>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +228,15 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
     let mut cands: Vec<StemCand> = Vec::new();
 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
+
+    // Time signatures: the initial one after the clef, plus any meter changes.
+    for pt in &meter.points {
+        if pt.pos.0 > length.0 {
+            break;
+        }
+        let x = if pt.pos == MusicalTime::ZERO { TS_X } else { proportional_x(pt.pos) + 0.4 };
+        push_time_sig(&mut glyphs, pt.numerator, pt.denominator, x);
+    }
 
     let voice_count = staff.voices.len();
     let mut voices: Vec<&Voice> = staff.voices.values().collect();
@@ -311,8 +334,32 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
         }
     }
 
+    // Tie arcs: a note marked tie_to_next, to the matching pitch of the next note.
+    let mut ties = Vec::new();
+    for v in &voices {
+        let notes: Vec<&Note> = v.elements.iter().filter_map(|e| match e {
+            Element::Note(n) => Some(n),
+            _ => None,
+        }).collect();
+        for w in notes.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if !a.tie_to_next {
+                continue;
+            }
+            let (head, _, _, _) = classify(a.duration.0);
+            let x0 = proportional_x(a.onset) + m.notehead_width(head);
+            let x1 = proportional_x(b.onset);
+            for pa in a.pitches.iter() {
+                if b.pitches.iter().any(|pb| pb.midi() == pa.midi()) {
+                    let y = pitch_y(staff.clef, *pa);
+                    ties.push(TieArc { x0, x1, y, up: y < 2.0, voice: v.index });
+                }
+            }
+        }
+    }
+
     let width = proportional_x(end) + 3.0;
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams }
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties }
 }
 
 /// Fixed-grid x (staff spaces) for an onset — the single mapping notes, rests,
@@ -550,6 +597,28 @@ fn emit_beam_group(run: &[StemCand], m: &FontMetrics, stems: &mut Vec<StemLine>,
                 let (x0, x1) = if start > 0 { (s - BEAMLET, s) } else { (s, s + BEAMLET) };
                 beams.push(BeamLine { x0, x1, y, voice });
             }
+        }
+    }
+}
+
+fn ts_digits(n: u8) -> Vec<u8> {
+    n.to_string().bytes().map(|b| b - b'0').collect()
+}
+
+/// Stacked numerator/denominator time-signature digits centered at `x`.
+fn push_time_sig(glyphs: &mut Vec<GlyphInstance>, num: u8, den: u8, x: f32) {
+    let nd = ts_digits(num);
+    let dd = ts_digits(den);
+    let center = x + nd.len().max(dd.len()) as f32 * TS_DIGIT_W / 2.0;
+    for (row, y) in [(nd, 1.0_f32), (dd, 3.0_f32)] {
+        let start = center - row.len() as f32 * TS_DIGIT_W / 2.0;
+        for (i, d) in row.iter().enumerate() {
+            glyphs.push(GlyphInstance {
+                glyph: Glyph::time_sig_digit(*d),
+                x: start + i as f32 * TS_DIGIT_W,
+                y,
+                voice: None,
+            });
         }
     }
 }
@@ -802,6 +871,23 @@ mod tests {
         widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!((widths[0] - BEAMLET).abs() < 1e-3, "second beam is a beamlet stub");
         assert!(widths[1] > widths[0], "primary beam spans the run");
+    }
+
+    #[test]
+    fn tie_arc_between_tied_notes() {
+        let mut a = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 5));
+        a.tie_to_next = true;
+        let b = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::C, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(sl.ties.len(), 1);
+    }
+
+    #[test]
+    fn renders_time_signature() {
+        let meter = MeterMap { points: vec![crate::clip::MeterPoint { pos: MusicalTime::ZERO, numerator: 3, denominator: 4 }] };
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![]), MusicalDuration::quarters(3), &meter, &FontMetrics::default());
+        assert!(sl.glyphs.iter().any(|g| g.glyph == Glyph::TimeSig3));
+        assert!(sl.glyphs.iter().any(|g| g.glyph == Glyph::TimeSig4));
     }
 
     #[test]

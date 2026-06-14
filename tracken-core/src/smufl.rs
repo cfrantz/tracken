@@ -31,11 +31,22 @@ pub enum Glyph {
     Flag16thDown,
 
     AugmentationDot,
+
+    TimeSig0,
+    TimeSig1,
+    TimeSig2,
+    TimeSig3,
+    TimeSig4,
+    TimeSig5,
+    TimeSig6,
+    TimeSig7,
+    TimeSig8,
+    TimeSig9,
 }
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 22] = [
+    pub const ALL: [Glyph; 32] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -58,7 +69,33 @@ impl Glyph {
         Glyph::Flag16thUp,
         Glyph::Flag16thDown,
         Glyph::AugmentationDot,
+        Glyph::TimeSig0,
+        Glyph::TimeSig1,
+        Glyph::TimeSig2,
+        Glyph::TimeSig3,
+        Glyph::TimeSig4,
+        Glyph::TimeSig5,
+        Glyph::TimeSig6,
+        Glyph::TimeSig7,
+        Glyph::TimeSig8,
+        Glyph::TimeSig9,
     ];
+
+    /// The time-signature digit glyph for `d` (0-9).
+    pub fn time_sig_digit(d: u8) -> Glyph {
+        match d {
+            0 => Glyph::TimeSig0,
+            1 => Glyph::TimeSig1,
+            2 => Glyph::TimeSig2,
+            3 => Glyph::TimeSig3,
+            4 => Glyph::TimeSig4,
+            5 => Glyph::TimeSig5,
+            6 => Glyph::TimeSig6,
+            7 => Glyph::TimeSig7,
+            8 => Glyph::TimeSig8,
+            _ => Glyph::TimeSig9,
+        }
+    }
 
     /// Standard SMuFL codepoint (in the Private Use Area).
     pub fn codepoint(self) -> char {
@@ -86,6 +123,16 @@ impl Glyph {
             Flag16thUp => '\u{E242}',
             Flag16thDown => '\u{E243}',
             AugmentationDot => '\u{E1E7}',
+            TimeSig0 => '\u{E080}',
+            TimeSig1 => '\u{E081}',
+            TimeSig2 => '\u{E082}',
+            TimeSig3 => '\u{E083}',
+            TimeSig4 => '\u{E084}',
+            TimeSig5 => '\u{E085}',
+            TimeSig6 => '\u{E086}',
+            TimeSig7 => '\u{E087}',
+            TimeSig8 => '\u{E088}',
+            TimeSig9 => '\u{E089}',
         }
     }
 
@@ -115,6 +162,16 @@ impl Glyph {
             Flag16thUp => "flag16thUp",
             Flag16thDown => "flag16thDown",
             AugmentationDot => "augmentationDot",
+            TimeSig0 => "timeSig0",
+            TimeSig1 => "timeSig1",
+            TimeSig2 => "timeSig2",
+            TimeSig3 => "timeSig3",
+            TimeSig4 => "timeSig4",
+            TimeSig5 => "timeSig5",
+            TimeSig6 => "timeSig6",
+            TimeSig7 => "timeSig7",
+            TimeSig8 => "timeSig8",
+            TimeSig9 => "timeSig9",
         }
     }
 }

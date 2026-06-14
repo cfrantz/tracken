@@ -109,6 +109,17 @@ pub fn draw_layout(
                 .thickness(0.5 * space)
                 .build();
         }
+        // Ties (cubic-bezier arcs).
+        for t in &ps.staff.ties {
+            let y = oy + t.y * space;
+            let x0 = ox + t.x0 * space;
+            let x1 = ox + t.x1 * space;
+            let cy = y + if t.up { -0.9 } else { 0.9 } * space;
+            let w = x1 - x0;
+            dl.add_bezier_curve([x0, y], [x0 + 0.25 * w, cy], [x1 - 0.25 * w, cy], [x1, y], palette.color(Some(t.voice)))
+                .thickness(1.5)
+                .build();
+        }
 
         let _font = ui.push_font(leland);
         if opts.show_rests {

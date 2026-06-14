@@ -14,7 +14,7 @@ use crate::instrument::MidiArticulation;
 use crate::note::{Dynamic, Element, Marking, Note};
 use crate::perf::{PerfEvent, PerfMsg, Performance};
 use crate::tempo::{TempoCurve, TempoMap};
-use crate::timing::MusicalTime;
+use crate::timing::{MusicalDuration, MusicalTime};
 use crate::track::{Track, TrackBacking};
 
 /// Absolute seconds at musical position `at`, integrating the tempo map.
@@ -120,6 +120,49 @@ pub fn lower_note(
     }
 }
 
+/// Same set of sounding pitches (by MIDI number).
+fn same_pitches(a: &Note, b: &Note) -> bool {
+    if a.pitches.len() != b.pitches.len() {
+        return false;
+    }
+    let mut am: Vec<i32> = a.pitches.iter().map(|p| p.midi()).collect();
+    let mut bm: Vec<i32> = b.pitches.iter().map(|p| p.midi()).collect();
+    am.sort_unstable();
+    bm.sort_unstable();
+    am == bm
+}
+
+/// A voice's notes (rests dropped) with tied chains merged into single sustained
+/// notes, so a tie plays as one note rather than re-attacking.
+fn merge_tied(elements: &[Element]) -> Vec<Note> {
+    let notes: Vec<&Note> = elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Note(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let mut out: Vec<Note> = Vec::new();
+    let mut i = 0;
+    while i < notes.len() {
+        let mut cur = notes[i].clone();
+        while cur.tie_to_next && i + 1 < notes.len() {
+            let nxt = notes[i + 1];
+            let cur_end = cur.onset.0 + cur.duration.0;
+            if nxt.onset.0 == cur_end && same_pitches(&cur, nxt) {
+                cur.duration = MusicalDuration(cur.duration.0 + nxt.duration.0);
+                cur.tie_to_next = nxt.tie_to_next;
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        out.push(cur);
+        i += 1;
+    }
+    out
+}
+
 /// Compile the whole composition into a time-sorted [`Performance`].
 pub fn compile(comp: &Composition) -> Performance {
     let mut events: Vec<PerfEvent> = Vec::new();
@@ -134,16 +177,14 @@ pub fn compile(comp: &Composition) -> Performance {
             let instrument = comp.instruments.get(&track.instrument);
             for voice in part.staff.voices.values() {
                 let channel = channel_for(track, voice.index);
-                for el in &voice.elements {
-                    if let Element::Note(n) = el {
-                        let program = instrument
-                            .and_then(|i| {
-                                let art = n.articulation.unwrap_or(i.default_articulation);
-                                i.articulations.get(&art).map(|a| a.midi)
-                            })
-                            .unwrap_or(MidiArticulation { bank: 0, program: 0 });
-                        lower_note(&mut events, n, channel, b.transpose, program, placement.start, &comp.tempo_map);
-                    }
+                for n in merge_tied(&voice.elements) {
+                    let program = instrument
+                        .and_then(|i| {
+                            let art = n.articulation.unwrap_or(i.default_articulation);
+                            i.articulations.get(&art).map(|a| a.midi)
+                        })
+                        .unwrap_or(MidiArticulation { bank: 0, program: 0 });
+                    lower_note(&mut events, &n, channel, b.transpose, program, placement.start, &comp.tempo_map);
                 }
             }
         }
@@ -259,6 +300,16 @@ mod tests {
             },
         );
         c
+    }
+
+    #[test]
+    fn merge_tied_combines_chain() {
+        let mut n0 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        n0.tie_to_next = true;
+        let n1 = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        let merged = merge_tied(&[Element::Note(n0), Element::Note(n1)]);
+        assert_eq!(merged.len(), 1, "tied pair merges to one note");
+        assert_eq!(merged[0].duration, MusicalDuration::quarters(2));
     }
 
     #[test]
