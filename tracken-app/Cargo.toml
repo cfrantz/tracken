@@ -14,7 +14,7 @@ imgui-glow-renderer = "0.13.0"
 imgui-winit-support = "0.13.0"
 indexmap.workspace = true
 raw-window-handle = "0.6.2"
-rfd = "0.17.2"
+rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
 tracken-core.workspace = true
 tracken-engine.workspace = true
 winit = "0.30.13"
