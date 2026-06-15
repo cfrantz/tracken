@@ -12,7 +12,10 @@ use std::path::Path;
 
 use imgui::Key;
 use indexmap::IndexMap;
-use tracken_core::command::{sorted_index, AddPlacement, InsertNote, RemoveNote, RemovePlacement, SetNote, SetPlacementStart};
+use tracken_core::command::{
+    sorted_index, AddPlacement, InsertNote, RemoveNote, RemovePlacement, SetBindingTrack,
+    SetBindingTranspose, SetNote, SetPlacementStart,
+};
 use tracken_core::layout::{layout_clip, proportional_x, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
@@ -59,13 +62,15 @@ enum Interaction {
     DragNotes { start: [f32; 2], cur: [f32; 2] },
 }
 
-/// A placement being dragged in the arranger (screen x).
+/// A placement segment being dragged in the arranger (horizontal = time, vertical
+/// = remap the grabbed part to another track lane).
 #[derive(Clone, Copy)]
 struct ArrDrag {
     id: PlacementId,
+    part: PartId,
     orig_start: MusicalTime,
-    press_x: f32,
-    cur_x: f32,
+    press: [f32; 2],
+    cur: [f32; 2],
 }
 
 const ARR_GUTTER: f32 = 96.0; // track-name column width
@@ -180,8 +185,36 @@ impl App {
                 if ui.button("Delete##arr") {
                     self.arr_delete_selected();
                 }
+                if let Some(pid) = self.arr_selection {
+                    let t = self
+                        .comp
+                        .arrangement
+                        .placements
+                        .get(&pid)
+                        .and_then(|p| p.bindings.first())
+                        .map(|b| b.transpose)
+                        .unwrap_or(0);
+                    ui.same_line();
+                    ui.text(format!("  transpose {t:+}"));
+                    ui.same_line();
+                    if ui.button("-12##t") {
+                        self.arr_transpose(-12);
+                    }
+                    ui.same_line();
+                    if ui.button("-##t") {
+                        self.arr_transpose(-1);
+                    }
+                    ui.same_line();
+                    if ui.button("+##t") {
+                        self.arr_transpose(1);
+                    }
+                    ui.same_line();
+                    if ui.button("+12##t") {
+                        self.arr_transpose(12);
+                    }
+                }
                 ui.same_line();
-                ui.text_disabled("click to select  |  drag to move in time");
+                ui.text_disabled("drag: x=time, y=remap track");
                 ui.separator();
                 self.arranger_canvas(ui);
             });
@@ -1026,19 +1059,27 @@ impl App {
         }
         dl.add_line([gx, top + lanes_h], [gx + content_w, top + lanes_h], lane_col).build();
 
+        let nlanes = names.len();
         for (pid, pl) in &self.comp.arrangement.placements {
             let Some(clip) = self.comp.clips.get(&pl.clip) else { continue };
             let len_beats = clip.length.as_quarters_f64() as f32;
             let cidx = self.comp.clips.get_index_of(&pl.clip).unwrap_or(0);
             let color = self.palette.0[cidx % self.palette.0.len()];
-            let dxoff = match &self.arr_drag {
-                Some(d) if d.id == *pid => (d.cur_x - d.press_x) / beat_px,
-                _ => 0.0,
-            };
+            let drag = self.arr_drag.filter(|d| d.id == *pid);
+            let dxoff = drag.map(|d| (d.cur[0] - d.press[0]) / beat_px).unwrap_or(0.0);
             let sb = pl.start.as_quarters_f64() as f32 + dxoff;
             let sel = self.arr_selection == Some(*pid);
             for bnd in &pl.bindings {
-                let Some(lane) = tracks.iter().position(|t| *t == bnd.track) else { continue };
+                let mut lane = match tracks.iter().position(|t| *t == bnd.track) {
+                    Some(l) => l,
+                    None => continue,
+                };
+                // vertical drag previews the grabbed segment on the hovered lane
+                if let Some(d) = drag {
+                    if d.part == bnd.part {
+                        lane = (((d.cur[1] - top) / lane_h).floor() as i32).clamp(0, nlanes as i32 - 1) as usize;
+                    }
+                }
                 let x0 = gx + gutter + sb * beat_px;
                 let x1 = x0 + len_beats * beat_px;
                 let y0 = top + lane as f32 * lane_h + 2.0;
@@ -1047,7 +1088,12 @@ impl App {
                 dl.add_rect([x0, y0], [x1, y1], fill).filled(true).build();
                 let border = if sel { [1.0, 0.95, 0.4, 1.0] } else { [color[0], color[1], color[2], 1.0] };
                 dl.add_rect([x0, y0], [x1, y1], border).thickness(if sel { 2.0 } else { 1.0 }).build();
-                dl.add_text([x0 + 3.0, y0 + 2.0], [1.0, 1.0, 1.0, 1.0], &clip.name);
+                let label = if bnd.transpose != 0 {
+                    format!("{} {:+}", clip.name, bnd.transpose)
+                } else {
+                    clip.name.clone()
+                };
+                dl.add_text([x0 + 3.0, y0 + 2.0], [1.0, 1.0, 1.0, 1.0], label);
             }
         }
 
@@ -1062,10 +1108,10 @@ impl App {
         let mp = ui.io().mouse_pos;
         if ui.is_item_activated() {
             match self.arr_hit(mp, gx, top, &tracks) {
-                Some(pid) => {
+                Some((pid, part)) => {
                     self.arr_selection = Some(pid);
                     let orig = self.comp.arrangement.placements.get(&pid).map(|p| p.start).unwrap_or(MusicalTime::ZERO);
-                    self.arr_drag = Some(ArrDrag { id: pid, orig_start: orig, press_x: mp[0], cur_x: mp[0] });
+                    self.arr_drag = Some(ArrDrag { id: pid, part, orig_start: orig, press: mp, cur: mp });
                 }
                 None => {
                     self.arr_selection = None;
@@ -1075,25 +1121,41 @@ impl App {
         }
         if ui.is_item_active() {
             if let Some(d) = &mut self.arr_drag {
-                d.cur_x = mp[0];
+                d.cur = mp;
             }
         }
         if ui.is_item_deactivated() {
             if let Some(d) = self.arr_drag.take() {
-                let dx = d.cur_x - d.press_x;
-                if dx.abs() > 3.0 {
+                let (dx, dy) = (d.cur[0] - d.press[0], d.cur[1] - d.press[1]);
+                if dx.abs() > 3.0 || dy.abs() > 3.0 {
                     let step = self.grid.as_quarters_f64();
                     let snapped = ((dx / ARR_BEAT_PX) as f64 / step).round() * step;
                     let new_q = (d.orig_start.as_quarters_f64() + snapped).max(0.0);
-                    let start = MusicalTime::frac((new_q * 720.0).round() as i64, 720);
-                    self.history.execute(&mut self.comp, Box::new(SetPlacementStart { id: d.id, start }));
-                    self.recompute();
+                    let new_start = MusicalTime::frac((new_q * 720.0).round() as i64, 720);
+                    let start_changed = new_start != d.orig_start;
+
+                    let lane = (((d.cur[1] - top) / ARR_LANE_H).floor() as i32).clamp(0, tracks.len() as i32 - 1) as usize;
+                    let target_track = tracks.get(lane).copied();
+                    let cur_track = self.binding_track(d.id, d.part);
+                    let track_changed = target_track.is_some() && target_track != cur_track;
+
+                    if start_changed || track_changed {
+                        self.history.begin("arrange");
+                        if start_changed {
+                            self.history.execute(&mut self.comp, Box::new(SetPlacementStart { id: d.id, start: new_start }));
+                        }
+                        if let (true, Some(tt)) = (track_changed, target_track) {
+                            self.history.execute(&mut self.comp, Box::new(SetBindingTrack { placement: d.id, part: d.part, track: tt }));
+                        }
+                        self.history.commit();
+                        self.recompute();
+                    }
                 }
             }
         }
     }
 
-    fn arr_hit(&self, mp: [f32; 2], gx: f32, top: f32, tracks: &[TrackId]) -> Option<PlacementId> {
+    fn arr_hit(&self, mp: [f32; 2], gx: f32, top: f32, tracks: &[TrackId]) -> Option<(PlacementId, PartId)> {
         for (pid, pl) in &self.comp.arrangement.placements {
             let Some(clip) = self.comp.clips.get(&pl.clip) else { continue };
             let len_beats = clip.length.as_quarters_f64() as f32;
@@ -1105,11 +1167,33 @@ impl App {
                 let y0 = top + lane as f32 * ARR_LANE_H + 2.0;
                 let y1 = top + (lane as f32 + 1.0) * ARR_LANE_H - 2.0;
                 if mp[0] >= x0 && mp[0] <= x1 && mp[1] >= y0 && mp[1] <= y1 {
-                    return Some(*pid);
+                    return Some((*pid, bnd.part));
                 }
             }
         }
         None
+    }
+
+    fn binding_track(&self, id: PlacementId, part: PartId) -> Option<TrackId> {
+        self.comp.arrangement.placements.get(&id)?.bindings.iter().find(|b| b.part == part).map(|b| b.track)
+    }
+
+    fn arr_transpose(&mut self, delta: i8) {
+        let Some(pid) = self.arr_selection else { return };
+        let parts: Vec<(PartId, i8)> = match self.comp.arrangement.placements.get(&pid) {
+            Some(p) => p.bindings.iter().map(|b| (b.part, b.transpose)).collect(),
+            None => return,
+        };
+        if parts.is_empty() {
+            return;
+        }
+        self.history.begin("transpose placement");
+        for (part, t) in parts {
+            let nt = (t as i32 + delta as i32).clamp(-24, 24) as i8;
+            self.history.execute(&mut self.comp, Box::new(SetBindingTranspose { placement: pid, part, transpose: nt }));
+        }
+        self.history.commit();
+        self.recompute();
     }
 
     fn arr_add_placement(&mut self) {

@@ -232,6 +232,60 @@ impl Command for SetPlacementStart {
     }
 }
 
+/// Remap one part's binding to a different track (per-placement track remap).
+#[derive(Debug)]
+pub struct SetBindingTrack {
+    pub placement: PlacementId,
+    pub part: PartId,
+    pub track: TrackId,
+}
+impl Command for SetBindingTrack {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let b = comp
+            .arrangement
+            .placements
+            .get_mut(&self.placement)
+            .expect("placement must exist")
+            .bindings
+            .iter_mut()
+            .find(|b| b.part == self.part)
+            .expect("binding must exist");
+        let old = b.track;
+        b.track = self.track;
+        Box::new(SetBindingTrack { placement: self.placement, part: self.part, track: old })
+    }
+    fn label(&self) -> String {
+        "Remap part".to_string()
+    }
+}
+
+/// Set the per-placement chromatic transpose of one part's binding.
+#[derive(Debug)]
+pub struct SetBindingTranspose {
+    pub placement: PlacementId,
+    pub part: PartId,
+    pub transpose: i8,
+}
+impl Command for SetBindingTranspose {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let b = comp
+            .arrangement
+            .placements
+            .get_mut(&self.placement)
+            .expect("placement must exist")
+            .bindings
+            .iter_mut()
+            .find(|b| b.part == self.part)
+            .expect("binding must exist");
+        let old = b.transpose;
+        b.transpose = self.transpose;
+        Box::new(SetBindingTranspose { placement: self.placement, part: self.part, transpose: old })
+    }
+    fn label(&self) -> String {
+        "Transpose placement".to_string()
+    }
+}
+
 fn voice_elements(
     comp: &mut Composition,
     clip: ClipId,
