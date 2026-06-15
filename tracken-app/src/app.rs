@@ -14,7 +14,7 @@ use imgui::Key;
 use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
-    SetBindingTrack, SetBindingTranspose, SetNote, SetPlacementStart,
+    RenameClip, SetBindingTrack, SetBindingTranspose, SetNote, SetPlacementStart,
 };
 use tracken_core::layout::{layout_clip, proportional_x, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
@@ -104,6 +104,7 @@ pub struct App {
     press_note: Option<NoteId>,
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
+    rename_buf: String,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -119,6 +120,7 @@ impl App {
         let comp = build_demo();
         let clip = *comp.clips.keys().next().unwrap();
         let active_part = *comp.clips[&clip].parts.keys().next().unwrap();
+        let rename_buf = comp.clips[&clip].name.clone();
         let layout = layout_clip(&comp.clips[&clip], &metrics);
 
         let (engine, status) = match Engine::new(compile(&comp), soundfont) {
@@ -150,6 +152,7 @@ impl App {
             press_note: None,
             arr_selection: None,
             arr_drag: None,
+            rename_buf,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -239,6 +242,18 @@ impl App {
                     self.delete_clip(self.clip);
                 }
                 ui.separator();
+                // rename the active clip (commits on focus-loss / Enter)
+                ui.text("Name:");
+                ui.set_next_item_width(-1.0);
+                let _ = ui.input_text("##cliprename", &mut self.rename_buf).build();
+                if ui.is_item_deactivated_after_edit() {
+                    let name = self.rename_buf.trim().to_string();
+                    if !name.is_empty() {
+                        self.history.execute(&mut self.comp, Box::new(RenameClip { id: self.clip, name }));
+                    }
+                }
+                ui.separator();
+
                 let clips: Vec<(ClipId, String)> =
                     self.comp.clips.iter().map(|(id, c)| (*id, c.name.clone())).collect();
                 for (id, name) in clips {
@@ -246,14 +261,21 @@ impl App {
                     if ui.selectable(format!("{mark} {name}##{}", id.0)) {
                         self.select_clip(id);
                     }
+                    // drag a clip onto an arranger lane to place it
+                    if let Some(_src) = ui.drag_drop_source_config("CLIP").begin_payload(id.0) {
+                        ui.text(format!("place {name}"));
+                    }
                 }
             });
     }
 
     fn select_clip(&mut self, id: ClipId) {
         self.clip = id;
-        if let Some(first) = self.comp.clips.get(&id).and_then(|c| c.parts.keys().next().copied()) {
-            self.active_part = first;
+        if let Some(c) = self.comp.clips.get(&id) {
+            self.rename_buf = c.name.clone();
+            if let Some(first) = c.parts.keys().next().copied() {
+                self.active_part = first;
+            }
         }
         self.active_voice = 0;
         self.cursor = MusicalTime::ZERO;
@@ -1198,6 +1220,21 @@ impl App {
         }
 
         ui.invisible_button("arr_canvas", [content_w, ARR_RULER_H + lanes_h + 8.0]);
+
+        // drop target: a clip dragged from the library is placed at the drop time
+        if let Some(target) = ui.drag_drop_target() {
+            if let Some(Ok(pod)) = target.accept_payload::<u64, _>("CLIP", imgui::DragDropFlags::empty()) {
+                if pod.delivery {
+                    let mx = ui.io().mouse_pos[0];
+                    let beats = ((mx - gx - gutter) / beat_px).max(0.0) as f64;
+                    let step = self.grid.as_quarters_f64();
+                    let snapped = (beats / step).round() * step;
+                    let start = MusicalTime::frac((snapped * 720.0).round() as i64, 720);
+                    self.arr_place_clip_at(ClipId(pod.data), start);
+                }
+            }
+        }
+
         let mp = ui.io().mouse_pos;
         if ui.is_item_activated() {
             match self.arr_hit(mp, gx, top, &tracks) {
@@ -1308,6 +1345,22 @@ impl App {
             .max()
             .map(MusicalTime)
             .unwrap_or(MusicalTime::ZERO);
+        let id: PlacementId = self.comp.ids.fresh();
+        let at = self.comp.arrangement.placements.len();
+        self.history.execute(&mut self.comp, Box::new(AddPlacement { id, at, value: Placement { clip: clip_id, start, bindings } }));
+        self.arr_selection = Some(id);
+        self.recompute();
+    }
+
+    fn arr_place_clip_at(&mut self, clip_id: ClipId, start: MusicalTime) {
+        let bindings: Vec<PartBinding> = match self.comp.clips.get(&clip_id) {
+            Some(clip) => clip
+                .default_binding
+                .iter()
+                .map(|db| PartBinding { part: db.part, track: db.track, transpose: 0 })
+                .collect(),
+            None => return,
+        };
         let id: PlacementId = self.comp.ids.fresh();
         let at = self.comp.arrangement.placements.len();
         self.history.execute(&mut self.comp, Box::new(AddPlacement { id, at, value: Placement { clip: clip_id, start, bindings } }));

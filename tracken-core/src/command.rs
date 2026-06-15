@@ -214,6 +214,23 @@ impl Command for RemovePlacement {
     }
 }
 
+/// Rename a clip.
+#[derive(Debug)]
+pub struct RenameClip {
+    pub id: ClipId,
+    pub name: String,
+}
+impl Command for RenameClip {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let c = comp.clips.get_mut(&self.id).expect("clip must exist");
+        let old = std::mem::replace(&mut c.name, self.name.clone());
+        Box::new(RenameClip { id: self.id, name: old })
+    }
+    fn label(&self) -> String {
+        "Rename clip".to_string()
+    }
+}
+
 /// Move a placement to a new start time.
 #[derive(Debug)]
 pub struct SetPlacementStart {
