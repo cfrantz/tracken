@@ -8,7 +8,7 @@
 //! (transpose, navigate, set-duration, delete) and undo/redo round it out.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use imgui::Key;
 use indexmap::IndexMap;
@@ -105,6 +105,7 @@ pub struct App {
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
     rename_buf: String,
+    path: Option<PathBuf>,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -153,6 +154,7 @@ impl App {
             arr_selection: None,
             arr_drag: None,
             rename_buf,
+            path: None,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -163,6 +165,24 @@ impl App {
 
     pub fn frame(&mut self, ui: &imgui::Ui) {
         self.handle_keys(ui);
+
+        ui.main_menu_bar(|| {
+            ui.menu("File", || {
+                if ui.menu_item("New") {
+                    self.file_new();
+                }
+                if ui.menu_item("Open...") {
+                    self.file_open();
+                }
+                if ui.menu_item("Save") {
+                    self.file_save();
+                }
+                if ui.menu_item("Save As...") {
+                    self.file_save_as();
+                }
+            });
+        });
+
         ui.window("Tracken")
             .position([20.0, 20.0], imgui::Condition::FirstUseEver)
             .size([1100.0, 680.0], imgui::Condition::FirstUseEver)
@@ -267,6 +287,84 @@ impl App {
                     }
                 }
             });
+    }
+
+    // ---- file (save / load) ----
+
+    fn file_save(&mut self) {
+        match self.path.clone() {
+            Some(p) => self.save_to(&p),
+            None => self.file_save_as(),
+        }
+    }
+
+    fn file_save_as(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Tracken", &["tracken", "json"])
+            .set_file_name("untitled.tracken")
+            .save_file()
+        {
+            self.save_to(&path);
+        }
+    }
+
+    fn save_to(&mut self, path: &Path) {
+        match self.comp.to_json() {
+            Ok(json) => match std::fs::write(path, json) {
+                Ok(()) => {
+                    self.path = Some(path.to_path_buf());
+                    self.status = format!("saved {}", path.display());
+                }
+                Err(e) => self.status = format!("save error: {e}"),
+            },
+            Err(e) => self.status = format!("serialize error: {e}"),
+        }
+    }
+
+    fn file_open(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("Tracken", &["tracken", "json"]).pick_file() else {
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(s) => match Composition::from_json(&s) {
+                Ok(comp) => {
+                    self.load_comp(comp);
+                    self.path = Some(path);
+                    self.status = "opened".into();
+                }
+                Err(e) => self.status = format!("parse error: {e}"),
+            },
+            Err(e) => self.status = format!("read error: {e}"),
+        }
+    }
+
+    fn file_new(&mut self) {
+        self.load_comp(minimal_project());
+        self.path = None;
+        self.status = "new project".into();
+    }
+
+    fn load_comp(&mut self, comp: Composition) {
+        if let Some(e) = &self.engine {
+            e.stop();
+        }
+        self.comp = comp;
+        self.history = History::default();
+        self.selection.clear();
+        self.arr_selection = None;
+        self.arr_drag = None;
+        self.cursor = MusicalTime::ZERO;
+        self.active_voice = 0;
+        if let Some(cid) = self.comp.clips.keys().next().copied() {
+            self.clip = cid;
+            if let Some(c) = self.comp.clips.get(&cid) {
+                self.rename_buf = c.name.clone();
+                if let Some(p) = c.parts.keys().next().copied() {
+                    self.active_part = p;
+                }
+            }
+        }
+        self.recompute();
     }
 
     fn select_clip(&mut self, id: ClipId) {
@@ -668,6 +766,9 @@ impl App {
             }
             if ui.is_key_pressed_no_repeat(Key::A) {
                 self.select_all();
+            }
+            if ui.is_key_pressed_no_repeat(Key::S) {
+                self.file_save();
             }
             return; // command context: don't treat as piano/duration
         }
@@ -1415,6 +1516,42 @@ fn pitch_from_midi(midi: i32) -> Pitch {
         _ => (Step::B, 0),
     };
     Pitch::new(step, alter, octave)
+}
+
+/// A fresh, minimal project (one piano track + one empty clip) for File > New.
+fn minimal_project() -> Composition {
+    let mut c = Composition::new();
+    c.meta.title = "untitled".into();
+    let backend = BackendId(0);
+
+    let art: ArticulationId = c.ids.fresh();
+    let mut arts = IndexMap::new();
+    arts.insert(art, Articulation { name: "normal".into(), trigger: ArticulationTrigger::Default, midi: MidiArticulation { bank: 0, program: 0 } });
+    let inst: InstrumentId = c.ids.fresh();
+    c.instruments.insert(inst, Instrument { name: "Piano".into(), default_articulation: art, articulations: arts });
+
+    let track: TrackId = c.ids.fresh();
+    c.tracks.insert(
+        track,
+        Track { name: "Piano".into(), instrument: inst, backing: TrackBacking::Single(ChannelSpec { backend, midi_channel: 0 }), state: Default::default() },
+    );
+
+    let part: PartId = c.ids.fresh();
+    let voice: VoiceId = c.ids.fresh();
+    let mut voices = IndexMap::new();
+    voices.insert(voice, Voice::new(0));
+    let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+    let mut parts = IndexMap::new();
+    parts.insert(part, Part { name: "Piano".into(), kind: PartKind::Pitched, voice_count: 1, staff });
+    let clip: ClipId = c.ids.fresh();
+    c.clips.insert(
+        clip,
+        Clip { name: "Clip 1".into(), meter_map: MeterMap::default(), length: MusicalDuration::quarters(4), parts, default_binding: vec![DefaultBind { part, track }] },
+    );
+
+    let pl: PlacementId = c.ids.fresh();
+    c.arrangement.placements.insert(pl, Placement { clip, start: MusicalTime::quarters(0), bindings: vec![PartBinding { part, track, transpose: 0 }] });
+    c
 }
 
 fn mk_note(ids: &mut IdGen, onset: MusicalTime, dur: MusicalDuration, step: Step, alter: i8, oct: i8) -> Element {
