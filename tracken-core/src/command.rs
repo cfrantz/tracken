@@ -214,6 +214,24 @@ impl Command for RemovePlacement {
     }
 }
 
+/// Move a placement to a new start time.
+#[derive(Debug)]
+pub struct SetPlacementStart {
+    pub id: PlacementId,
+    pub start: crate::timing::MusicalTime,
+}
+impl Command for SetPlacementStart {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let pl = comp.arrangement.placements.get_mut(&self.id).expect("placement must exist");
+        let old = pl.start;
+        pl.start = self.start;
+        Box::new(SetPlacementStart { id: self.id, start: old })
+    }
+    fn label(&self) -> String {
+        "Move placement".to_string()
+    }
+}
+
 fn voice_elements(
     comp: &mut Composition,
     clip: ClipId,
