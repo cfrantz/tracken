@@ -10,6 +10,7 @@
 //! microtonal) is deferred; see `docs/DESIGN.md`.
 
 use crate::composition::Composition;
+use crate::ids::ClipId;
 use crate::instrument::MidiArticulation;
 use crate::note::{Dynamic, Element, Marking, Note};
 use crate::perf::{PerfEvent, PerfMsg, Performance};
@@ -190,6 +191,39 @@ pub fn compile(comp: &Composition) -> Performance {
         }
     }
 
+    events.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.msg.rank().cmp(&b.msg.rank())));
+    let end = events
+        .iter()
+        .filter(|e| matches!(e.msg, PerfMsg::NoteOff { .. }))
+        .map(|e| e.time)
+        .fold(0.0, f64::max);
+    Performance { events, end }
+}
+
+/// Compile a single clip in isolation (its default bindings, at time 0, no
+/// per-placement transpose) — for the fragment/audition transport.
+pub fn compile_clip(comp: &Composition, clip_id: ClipId) -> Performance {
+    let mut events: Vec<PerfEvent> = Vec::new();
+    if let Some(clip) = comp.clips.get(&clip_id) {
+        for db in &clip.default_binding {
+            let (Some(part), Some(track)) = (clip.parts.get(&db.part), comp.tracks.get(&db.track)) else {
+                continue;
+            };
+            let instrument = comp.instruments.get(&track.instrument);
+            for voice in part.staff.voices.values() {
+                let channel = channel_for(track, voice.index);
+                for n in merge_tied(&voice.elements) {
+                    let program = instrument
+                        .and_then(|i| {
+                            let art = n.articulation.unwrap_or(i.default_articulation);
+                            i.articulations.get(&art).map(|a| a.midi)
+                        })
+                        .unwrap_or(MidiArticulation { bank: 0, program: 0 });
+                    lower_note(&mut events, &n, channel, 0, program, MusicalTime::ZERO, &comp.tempo_map);
+                }
+            }
+        }
+    }
     events.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.msg.rank().cmp(&b.msg.rank())));
     let end = events
         .iter()

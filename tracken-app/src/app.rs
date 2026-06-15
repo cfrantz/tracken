@@ -73,6 +73,13 @@ struct ArrDrag {
     cur: [f32; 2],
 }
 
+/// What the (single) engine is currently playing.
+#[derive(Clone, Copy, PartialEq)]
+enum PlayScope {
+    Composition,
+    Fragment,
+}
+
 const ARR_GUTTER: f32 = 96.0; // track-name column width
 const ARR_LANE_H: f32 = 30.0; // arranger lane height
 const ARR_BEAT_PX: f32 = 14.0; // pixels per quarter note
@@ -106,6 +113,7 @@ pub struct App {
     arr_drag: Option<ArrDrag>,
     rename_buf: String,
     path: Option<PathBuf>,
+    play_scope: PlayScope,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -155,6 +163,7 @@ impl App {
             arr_drag: None,
             rename_buf,
             path: None,
+            play_scope: PlayScope::Composition,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -201,6 +210,20 @@ impl App {
             .position([20.0, 720.0], imgui::Condition::FirstUseEver)
             .size([1100.0, 240.0], imgui::Condition::FirstUseEver)
             .build(|| {
+                // Composition transport: play the whole arrangement.
+                if ui.button("Play") {
+                    self.play_composition();
+                }
+                ui.same_line();
+                if ui.button("Stop##comp") {
+                    self.stop();
+                }
+                if let Some(e) = &self.engine {
+                    let active = self.play_scope == PlayScope::Composition && e.is_playing();
+                    ui.same_line();
+                    ui.text(format!("{:.2}s {}", e.playhead_seconds(), if active { ">" } else { "[]" }));
+                }
+                ui.separator();
                 if ui.button("Add clip") {
                     self.arr_add_placement();
                 }
@@ -434,20 +457,18 @@ impl App {
     }
 
     fn transport_row(&mut self, ui: &imgui::Ui) {
-        if ui.button("Play") {
-            if let Some(e) = &self.engine {
-                e.play_from_start();
-            }
+        // Fragment transport: audition the open clip in isolation.
+        if ui.button("Play Fragment") {
+            self.play_fragment();
         }
         ui.same_line();
-        if ui.button("Stop") {
-            if let Some(e) = &self.engine {
-                e.stop();
-            }
+        if ui.button("Stop##frag") {
+            self.stop();
         }
         if let Some(e) = &self.engine {
+            let active = self.play_scope == PlayScope::Fragment && e.is_playing();
             ui.same_line();
-            ui.text(format!("{:.2}s {}", e.playhead_seconds(), if e.is_playing() { ">" } else { "[]" }));
+            ui.text(format!("{:.2}s {}", e.playhead_seconds(), if active { ">" } else { "[]" }));
         }
         ui.same_line();
         if ui.button("Undo") {
@@ -669,6 +690,18 @@ impl App {
                 let a = [origin[0] + h.x * space - 1.0, oy + h.y * space - 1.0];
                 let b = [origin[0] + (h.x + h.w) * space + 1.0, oy + (h.y + h.h) * space + 1.0];
                 dl.add_rect(a, b, [1.0, 0.9, 0.2, 0.9]).thickness(1.5).build();
+            }
+        }
+
+        // Fragment playhead while auditioning the open clip.
+        if self.play_scope == PlayScope::Fragment {
+            if let Some(e) = &self.engine {
+                if e.is_playing() {
+                    let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+                    let q = e.playhead_seconds() * bpm / 60.0;
+                    let x = origin[0] + proportional_x(MusicalTime::frac((q * 720.0).round() as i64, 720)) * space;
+                    dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, 0.9]).thickness(1.5).build();
+                }
             }
         }
     }
@@ -1218,7 +1251,33 @@ impl App {
             self.layout = layout_clip(clip, &self.metrics);
         }
         if let Some(e) = &self.engine {
+            let perf = match self.play_scope {
+                PlayScope::Composition => compile(&self.comp),
+                PlayScope::Fragment => compile_clip(&self.comp, self.clip),
+            };
+            e.set_performance(perf);
+        }
+    }
+
+    fn play_fragment(&mut self) {
+        self.play_scope = PlayScope::Fragment;
+        if let Some(e) = &self.engine {
+            e.set_performance(compile_clip(&self.comp, self.clip));
+            e.play_from_start();
+        }
+    }
+
+    fn play_composition(&mut self) {
+        self.play_scope = PlayScope::Composition;
+        if let Some(e) = &self.engine {
             e.set_performance(compile(&self.comp));
+            e.play_from_start();
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(e) = &self.engine {
+            e.stop();
         }
     }
 
