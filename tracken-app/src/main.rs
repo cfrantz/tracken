@@ -96,14 +96,18 @@ fn main() {
                 surface.swap_buffers(&context).expect("swap failed");
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => window_target.exit(),
-            Event::WindowEvent { event: WindowEvent::Resized(size), .. } => {
-                if let (Some(w), Some(h)) =
-                    (std::num::NonZeroU32::new(size.width), std::num::NonZeroU32::new(size.height))
-                {
-                    surface.resize(&context, w, h);
+            event => {
+                // Resize the GL surface AND let imgui update its display size, so it
+                // doesn't keep drawing/clipping to the previous window size.
+                if let Event::WindowEvent { event: WindowEvent::Resized(size), .. } = &event {
+                    if let (Some(w), Some(h)) =
+                        (std::num::NonZeroU32::new(size.width), std::num::NonZeroU32::new(size.height))
+                    {
+                        surface.resize(&context, w, h);
+                    }
                 }
+                platform.handle_event(imgui_context.io_mut(), &window, &event);
             }
-            event => platform.handle_event(imgui_context.io_mut(), &window, &event),
         })
         .unwrap();
 }
