@@ -13,8 +13,8 @@ use std::path::Path;
 use imgui::Key;
 use indexmap::IndexMap;
 use tracken_core::command::{
-    sorted_index, AddPlacement, InsertNote, RemoveNote, RemovePlacement, SetBindingTrack,
-    SetBindingTranspose, SetNote, SetPlacementStart,
+    sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
+    SetBindingTrack, SetBindingTranspose, SetNote, SetPlacementStart,
 };
 use tracken_core::layout::{layout_clip, proportional_x, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
@@ -218,6 +218,99 @@ impl App {
                 ui.separator();
                 self.arranger_canvas(ui);
             });
+
+        self.clips_panel(ui);
+    }
+
+    fn clips_panel(&mut self, ui: &imgui::Ui) {
+        ui.window("Clips")
+            .position([1140.0, 20.0], imgui::Condition::FirstUseEver)
+            .size([230.0, 320.0], imgui::Condition::FirstUseEver)
+            .build(|| {
+                if ui.button("New") {
+                    self.new_clip();
+                }
+                ui.same_line();
+                if ui.button("Place") {
+                    self.arr_add_placement();
+                }
+                ui.same_line();
+                if ui.button("Delete##clip") {
+                    self.delete_clip(self.clip);
+                }
+                ui.separator();
+                let clips: Vec<(ClipId, String)> =
+                    self.comp.clips.iter().map(|(id, c)| (*id, c.name.clone())).collect();
+                for (id, name) in clips {
+                    let mark = if self.clip == id { ">" } else { " " };
+                    if ui.selectable(format!("{mark} {name}##{}", id.0)) {
+                        self.select_clip(id);
+                    }
+                }
+            });
+    }
+
+    fn select_clip(&mut self, id: ClipId) {
+        self.clip = id;
+        if let Some(first) = self.comp.clips.get(&id).and_then(|c| c.parts.keys().next().copied()) {
+            self.active_part = first;
+        }
+        self.active_voice = 0;
+        self.cursor = MusicalTime::ZERO;
+        self.selection.clear();
+        self.recompute();
+    }
+
+    fn new_clip(&mut self) {
+        let track = self.comp.tracks.keys().next().copied();
+        let part: PartId = self.comp.ids.fresh();
+        let voice: VoiceId = self.comp.ids.fresh();
+        let mut voices = IndexMap::new();
+        voices.insert(voice, Voice::new(0));
+        let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+        let mut parts = IndexMap::new();
+        parts.insert(part, Part { name: "Part 1".into(), kind: PartKind::Pitched, voice_count: 1, staff });
+        let default_binding = track.map(|t| vec![DefaultBind { part, track: t }]).unwrap_or_default();
+        let n = self.comp.clips.len() + 1;
+        let clip = Clip {
+            name: format!("Clip {n}"),
+            meter_map: MeterMap::default(),
+            length: MusicalDuration::quarters(4),
+            parts,
+            default_binding,
+        };
+        let id: ClipId = self.comp.ids.fresh();
+        let at = self.comp.clips.len();
+        self.history.execute(&mut self.comp, Box::new(AddClip { id, at, value: clip }));
+        self.select_clip(id);
+    }
+
+    fn delete_clip(&mut self, id: ClipId) {
+        if self.comp.clips.len() <= 1 {
+            self.status = "can't delete the last clip".into();
+            return;
+        }
+        let placements: Vec<PlacementId> = self
+            .comp
+            .arrangement
+            .placements
+            .iter()
+            .filter(|(_, p)| p.clip == id)
+            .map(|(pid, _)| *pid)
+            .collect();
+        self.history.begin("delete clip");
+        for pid in placements {
+            self.history.execute(&mut self.comp, Box::new(RemovePlacement { id: pid }));
+        }
+        self.history.execute(&mut self.comp, Box::new(RemoveClip { id }));
+        self.history.commit();
+        if self.clip == id {
+            if let Some(first) = self.comp.clips.keys().next().copied() {
+                self.select_clip(first);
+            }
+        } else {
+            self.recompute();
+        }
     }
 
     fn transport_row(&mut self, ui: &imgui::Ui) {
