@@ -14,9 +14,10 @@ use imgui::Key;
 use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
-    RenameClip, SetBindingTrack, SetBindingTranspose, SetNote, SetPlacementStart,
+    RenameClip, SetBindingTrack, SetBindingTranspose, SetClipLength, SetDefaultBind, SetNote,
+    SetPlacementStart,
 };
-use tracken_core::layout::{layout_clip, proportional_x, Layout};
+use tracken_core::layout::{layout_clip, measure_starts, proportional_x, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
 use tracken_engine::{soundfont_presets, Engine, PresetInfo};
@@ -352,6 +353,22 @@ impl App {
                         self.history.execute(&mut self.comp, Box::new(RenameClip { id: self.clip, name }));
                     }
                 }
+                // explicit length (auto-grows on entry; trailing bars trimmable)
+                if let Some(clip) = self.comp.clips.get(&self.clip) {
+                    let len = clip.length;
+                    let bar = clip.meter_map.measure_len_at(len.0);
+                    ui.text(format!("Length: {:.1}q", len.as_quarters_f64()));
+                    ui.same_line();
+                    if ui.small_button("+bar") {
+                        let length = MusicalDuration(len.0 + bar);
+                        self.history.execute(&mut self.comp, Box::new(SetClipLength { id: self.clip, length }));
+                        self.recompute();
+                    }
+                    ui.same_line();
+                    if ui.small_button("-bar") {
+                        self.shrink_clip_by_bar();
+                    }
+                }
                 ui.separator();
 
                 let clips: Vec<(ClipId, String)> =
@@ -592,6 +609,11 @@ impl App {
                 self.active_voice = 0;
             }
         }
+        // Which track (and so which instrument) this staff plays through.
+        ui.same_line();
+        ui.text(" on ");
+        ui.same_line();
+        self.binding_selector(ui);
 
         // Active voice selector (voices of the active part).
         ui.text("Voice:");
@@ -627,6 +649,38 @@ impl App {
         ui.checkbox("Grid", &mut self.show_grid);
         ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
+    }
+
+    /// Combo choosing the active part's default-bound track — the destination
+    /// note entry, audition, and the fragment transport play through.
+    fn binding_selector(&mut self, ui: &imgui::Ui) {
+        let cur = self.bound_track(self.active_part);
+        let label = cur
+            .and_then(|tid| self.comp.tracks.get(&tid))
+            .map(|t| {
+                let inst = self
+                    .comp
+                    .instruments
+                    .get(&t.instrument)
+                    .map(|i| i.name.as_str())
+                    .unwrap_or("?");
+                format!("{} ({inst})", t.name)
+            })
+            .unwrap_or_else(|| "(unbound)".to_string());
+        ui.set_next_item_width(180.0);
+        if let Some(_cb) = ui.begin_combo("##bindsel", &label) {
+            let tracks: Vec<(TrackId, String)> =
+                self.comp.tracks.iter().map(|(id, t)| (*id, t.name.clone())).collect();
+            for (tid, tname) in tracks {
+                if ui.selectable_config(format!("{tname}##bind{}", tid.0)).selected(cur == Some(tid)).build() {
+                    self.history.execute(
+                        &mut self.comp,
+                        Box::new(SetDefaultBind { clip: self.clip, part: self.active_part, track: Some(tid) }),
+                    );
+                    self.recompute();
+                }
+            }
+        }
     }
 
     /// Instrument bound to the active part (via the clip's default binding).
@@ -900,6 +954,13 @@ impl App {
     }
 
     fn handle_keys(&mut self, ui: &imgui::Ui) {
+        // A focused text field owns the keyboard: don't treat keys as piano /
+        // edit verbs, and settle any chord in progress so nothing hangs.
+        if ui.io().want_text_input {
+            self.finish_chord();
+            return;
+        }
+
         let (ctrl, shift, alt) = {
             let io = ui.io();
             (io.key_ctrl, io.key_shift, io.key_alt)
@@ -1003,16 +1064,76 @@ impl App {
 
         // chord group ended (all keys released)
         if self.held.is_empty() && self.chord_onset.is_some() {
-            if self.history.in_transaction() {
-                self.history.commit();
-            }
-            let onset = self.chord_onset.take().unwrap();
-            if self.chord_any {
-                self.cursor = onset + self.duration;
-            }
-            self.chord_single_note = None;
-            self.chord_any = false;
+            self.finish_chord();
         }
+    }
+
+    /// Release any sounding chord keys and close the entry transaction — the
+    /// normal end of a chord group, and forced when a text field takes focus.
+    fn finish_chord(&mut self) {
+        for (_, (ch, k)) in self.held.drain() {
+            if let Some(e) = &mut self.engine {
+                e.send_live(ch, PerfMsg::NoteOff { key: k });
+            }
+        }
+        let Some(onset) = self.chord_onset.take() else { return };
+        if self.history.in_transaction() {
+            self.ensure_clip_length();
+            self.history.commit();
+        }
+        if self.chord_any {
+            self.cursor = onset + self.duration;
+        }
+        self.chord_single_note = None;
+        self.chord_any = false;
+        self.recompute();
+    }
+
+    /// Where the active clip's content ends (max note/rest end over all parts).
+    fn clip_content_end(&self) -> MusicalTime {
+        self.comp
+            .clips
+            .get(&self.clip)
+            .map(|clip| {
+                clip.parts
+                    .values()
+                    .flat_map(|p| p.staff.voices.values())
+                    .flat_map(|v| v.elements.iter())
+                    .map(|e| e.onset() + e.duration())
+                    .max()
+                    .unwrap_or(MusicalTime::ZERO)
+            })
+            .unwrap_or(MusicalTime::ZERO)
+    }
+
+    /// Grow the active clip to the next barline when content passes its end.
+    /// Runs inside the caller's transaction so undo restores the old length.
+    fn ensure_clip_length(&mut self) {
+        let end = self.clip_content_end();
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return };
+        if end.0 > clip.length.0 {
+            let length = MusicalDuration(clip.meter_map.bar_ceil(end).0);
+            self.history.execute(&mut self.comp, Box::new(SetClipLength { id: self.clip, length }));
+        }
+    }
+
+    /// Drop the active clip's final bar (trailing space only — refuses to cut
+    /// into content or below one bar).
+    fn shrink_clip_by_bar(&mut self) {
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return };
+        let starts = measure_starts(&clip.meter_map, clip.length);
+        let Some(&last) = starts.last() else { return };
+        if last.0 <= MusicalTime::ZERO.0 {
+            self.status = "clip keeps at least one bar".into();
+            return;
+        }
+        if last.0 < self.clip_content_end().0 {
+            self.status = "content extends into the last bar".into();
+            return;
+        }
+        let length = MusicalDuration(last.0);
+        self.history.execute(&mut self.comp, Box::new(SetClipLength { id: self.clip, length }));
+        self.recompute();
     }
 
     fn pitch_for(&self, semitone: i32) -> Pitch {
@@ -1097,6 +1218,7 @@ impl App {
             self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
             self.chord_single_note = Some(id);
         }
+        self.ensure_clip_length(); // grow the staff as soon as entry passes the end
         self.status = format!("note {:?}{}", pitch.step, pitch.octave);
         self.recompute();
         audition
@@ -1155,6 +1277,7 @@ impl App {
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }
         }
+        self.ensure_clip_length();
         self.history.commit();
         self.recompute();
     }
@@ -1212,6 +1335,7 @@ impl App {
             let at = self.sorted_at(part, vid, note.onset);
             self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
         }
+        self.ensure_clip_length();
         self.history.commit();
         self.recompute();
     }
@@ -1258,6 +1382,7 @@ impl App {
                 new_sel.push(id);
             }
         }
+        self.ensure_clip_length();
         self.history.commit();
         self.selection = new_sel;
         self.status = "pasted".into();

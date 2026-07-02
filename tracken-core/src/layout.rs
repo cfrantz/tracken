@@ -447,20 +447,11 @@ pub fn measure_starts(meter: &MeterMap, length: MusicalDuration) -> Vec<MusicalT
 }
 
 fn meter_at(meter: &MeterMap, at: Rational64) -> (u8, u8) {
-    let mut cur = (4u8, 4u8);
-    for p in &meter.points {
-        if p.pos.0 <= at {
-            cur = (p.numerator, p.denominator);
-        } else {
-            break;
-        }
-    }
-    cur
+    meter.meter_at(at)
 }
 
 fn measure_len(meter: &MeterMap, at: Rational64) -> Rational64 {
-    let (num, den) = meter_at(meter, at);
-    Rational64::new(num as i64 * 4, den.max(1) as i64)
+    meter.measure_len_at(at)
 }
 
 fn is_multiple(t: Rational64, d: Rational64) -> bool {

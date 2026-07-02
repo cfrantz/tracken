@@ -62,3 +62,67 @@ pub struct MeterPoint {
     pub numerator: u8,
     pub denominator: u8,
 }
+
+impl MeterMap {
+    /// The meter in effect at `at`.
+    pub fn meter_at(&self, at: num_rational::Rational64) -> (u8, u8) {
+        let mut cur = (4u8, 4u8);
+        for p in &self.points {
+            if p.pos.0 <= at {
+                cur = (p.numerator, p.denominator);
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    /// Length in quarters of the measure containing `at`.
+    pub fn measure_len_at(&self, at: num_rational::Rational64) -> num_rational::Rational64 {
+        let (num, den) = self.meter_at(at);
+        num_rational::Rational64::new(num as i64 * 4, den.max(1) as i64)
+    }
+
+    /// The smallest barline position `>= t` (t itself when it sits on one).
+    pub fn bar_ceil(&self, t: MusicalTime) -> MusicalTime {
+        let zero = num_rational::Rational64::from_integer(0);
+        let mut bar = zero;
+        let mut guard = 0;
+        while bar < t.0 && guard < 100_000 {
+            let mlen = self.measure_len_at(bar);
+            if mlen <= zero {
+                break;
+            }
+            bar += mlen;
+            guard += 1;
+        }
+        MusicalTime(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_ceil_rounds_up_in_common_time() {
+        let m = MeterMap::default(); // 4/4
+        assert_eq!(m.bar_ceil(MusicalTime::frac(7, 2)), MusicalTime::quarters(4));
+        assert_eq!(m.bar_ceil(MusicalTime::quarters(4)), MusicalTime::quarters(4));
+        assert_eq!(m.bar_ceil(MusicalTime::frac(17, 4)), MusicalTime::quarters(8));
+        assert_eq!(m.bar_ceil(MusicalTime::ZERO), MusicalTime::ZERO);
+    }
+
+    #[test]
+    fn bar_ceil_follows_meter_changes() {
+        // 4/4 for one bar, then 3/4
+        let m = MeterMap {
+            points: vec![
+                MeterPoint { pos: MusicalTime::ZERO, numerator: 4, denominator: 4 },
+                MeterPoint { pos: MusicalTime::quarters(4), numerator: 3, denominator: 4 },
+            ],
+        };
+        assert_eq!(m.bar_ceil(MusicalTime::quarters(5)), MusicalTime::quarters(7));
+        assert_eq!(m.bar_ceil(MusicalTime::quarters(8)), MusicalTime::quarters(10));
+    }
+}

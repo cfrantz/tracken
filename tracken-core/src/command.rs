@@ -243,6 +243,51 @@ impl Command for RemovePlacement {
     }
 }
 
+/// Set a clip's explicit length (auto-grow on entry, manual resize).
+#[derive(Debug)]
+pub struct SetClipLength {
+    pub id: ClipId,
+    pub length: crate::timing::MusicalDuration,
+}
+impl Command for SetClipLength {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let c = comp.clips.get_mut(&self.id).expect("clip must exist");
+        let old = std::mem::replace(&mut c.length, self.length);
+        Box::new(SetClipLength { id: self.id, length: old })
+    }
+    fn label(&self) -> String {
+        "Resize clip".to_string()
+    }
+}
+
+/// Set (or clear, with `track: None`) the default track binding of one part of
+/// a clip — what note entry, audition, and the fragment transport play through.
+#[derive(Debug)]
+pub struct SetDefaultBind {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub track: Option<TrackId>,
+}
+impl Command for SetDefaultBind {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let c = comp.clips.get_mut(&self.clip).expect("clip must exist");
+        let idx = c.default_binding.iter().position(|b| b.part == self.part);
+        let old = idx.map(|i| c.default_binding[i].track);
+        match (idx, self.track) {
+            (Some(i), Some(t)) => c.default_binding[i].track = t,
+            (Some(i), None) => {
+                c.default_binding.remove(i);
+            }
+            (None, Some(t)) => c.default_binding.push(crate::clip::DefaultBind { part: self.part, track: t }),
+            (None, None) => {}
+        }
+        Box::new(SetDefaultBind { clip: self.clip, part: self.part, track: old })
+    }
+    fn label(&self) -> String {
+        "Bind part".to_string()
+    }
+}
+
 /// Rename a clip.
 #[derive(Debug)]
 pub struct RenameClip {
