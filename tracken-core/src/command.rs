@@ -243,6 +243,90 @@ impl Command for RemovePlacement {
     }
 }
 
+/// Add a part (one staff) to a clip, optionally with a default track binding.
+#[derive(Debug)]
+pub struct AddPart {
+    pub clip: ClipId,
+    pub id: PartId,
+    pub at: usize,
+    pub value: crate::clip::Part,
+    pub track: Option<TrackId>,
+}
+impl Command for AddPart {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let c = comp.clips.get_mut(&self.clip).expect("clip must exist");
+        c.parts.shift_insert(self.at, self.id, self.value.clone());
+        if let Some(t) = self.track {
+            c.default_binding.push(crate::clip::DefaultBind { part: self.id, track: t });
+        }
+        Box::new(RemovePart { clip: self.clip, id: self.id })
+    }
+    fn label(&self) -> String {
+        "Add part".to_string()
+    }
+}
+
+/// Remove a part from a clip; the inverse restores its position and default
+/// binding. Placement bindings that reference the part are not touched —
+/// group with [`RemovePartBinding`]s in a transaction.
+#[derive(Debug)]
+pub struct RemovePart {
+    pub clip: ClipId,
+    pub id: PartId,
+}
+impl Command for RemovePart {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let c = comp.clips.get_mut(&self.clip).expect("clip must exist");
+        let at = c.parts.get_index_of(&self.id).expect("part must exist");
+        let value = c.parts.shift_remove(&self.id).expect("part must exist");
+        let track = c
+            .default_binding
+            .iter()
+            .position(|b| b.part == self.id)
+            .map(|i| c.default_binding.remove(i).track);
+        Box::new(AddPart { clip: self.clip, id: self.id, at, value, track })
+    }
+    fn label(&self) -> String {
+        "Remove part".to_string()
+    }
+}
+
+/// Insert a part binding into a placement at an exact index.
+#[derive(Debug)]
+pub struct AddPartBinding {
+    pub placement: PlacementId,
+    pub at: usize,
+    pub value: crate::arrangement::PartBinding,
+}
+impl Command for AddPartBinding {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let pl = comp.arrangement.placements.get_mut(&self.placement).expect("placement must exist");
+        pl.bindings.insert(self.at, self.value);
+        Box::new(RemovePartBinding { placement: self.placement, part: self.value.part })
+    }
+    fn label(&self) -> String {
+        "Bind placement part".to_string()
+    }
+}
+
+/// Remove one part's binding from a placement (the part goes silent there).
+#[derive(Debug)]
+pub struct RemovePartBinding {
+    pub placement: PlacementId,
+    pub part: PartId,
+}
+impl Command for RemovePartBinding {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let pl = comp.arrangement.placements.get_mut(&self.placement).expect("placement must exist");
+        let at = pl.bindings.iter().position(|b| b.part == self.part).expect("binding must exist");
+        let value = pl.bindings.remove(at);
+        Box::new(AddPartBinding { placement: self.placement, at, value })
+    }
+    fn label(&self) -> String {
+        "Unbind placement part".to_string()
+    }
+}
+
 /// Set a clip's explicit length (auto-grow on entry, manual resize).
 #[derive(Debug)]
 pub struct SetClipLength {
@@ -610,6 +694,97 @@ mod tests {
         assert!(voice_elements(&mut c, clip, part, voice).is_empty());
         assert!(h.redo(&mut c));
         assert_eq!(voice_elements(&mut c, clip, part, voice).len(), 3);
+    }
+
+    fn dummy_part(c: &mut Composition, name: &str) -> Part {
+        let voice: VoiceId = c.ids.fresh();
+        let mut voices = IndexMap::new();
+        voices.insert(voice, Voice::new(0));
+        Part {
+            name: name.into(),
+            kind: PartKind::Pitched,
+            voice_count: 1,
+            staff: Staff { voices, ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn add_part_round_trips_with_default_binding() {
+        let (mut c, clip, _part, _voice) = comp_with_voice();
+        let track: TrackId = c.ids.fresh();
+        c.tracks.insert(track, dummy_track());
+        let p2: PartId = c.ids.fresh();
+        let value = dummy_part(&mut c, "p2");
+        let before = c.clone();
+        let mut h = History::default();
+
+        h.execute(&mut c, Box::new(AddPart { clip, id: p2, at: 1, value, track: Some(track) }));
+        assert!(c.clips[&clip].parts.contains_key(&p2));
+        let bind = c.clips[&clip].default_binding.iter().find(|b| b.part == p2);
+        assert_eq!(bind.map(|b| b.track), Some(track));
+
+        assert!(h.undo(&mut c));
+        assert_eq!(c, before);
+        assert!(h.redo(&mut c));
+        assert!(c.clips[&clip].parts.contains_key(&p2));
+    }
+
+    #[test]
+    fn remove_part_restores_order_and_binding_on_undo() {
+        let (mut c, clip, _part, _voice) = comp_with_voice();
+        let track: TrackId = c.ids.fresh();
+        c.tracks.insert(track, dummy_track());
+        // three parts, the middle one bound to a track
+        let pa: PartId = c.ids.fresh();
+        let pb: PartId = c.ids.fresh();
+        let (va, vb) = (dummy_part(&mut c, "a"), dummy_part(&mut c, "b"));
+        {
+            let cl = c.clips.get_mut(&clip).unwrap();
+            cl.parts.insert(pa, va);
+            cl.parts.insert(pb, vb);
+            cl.default_binding.push(crate::clip::DefaultBind { part: pa, track });
+        }
+        let before = c.clone();
+        let order_before: Vec<_> = c.clips[&clip].parts.keys().copied().collect();
+        let mut h = History::default();
+
+        h.execute(&mut c, Box::new(RemovePart { clip, id: pa }));
+        assert!(!c.clips[&clip].parts.contains_key(&pa));
+        assert!(c.clips[&clip].default_binding.iter().all(|b| b.part != pa));
+
+        h.undo(&mut c);
+        assert_eq!(c, before);
+        assert_eq!(c.clips[&clip].parts.keys().copied().collect::<Vec<_>>(), order_before);
+    }
+
+    #[test]
+    fn part_binding_round_trips_in_placement() {
+        let (mut c, clip, part, _voice) = comp_with_voice();
+        let track: TrackId = c.ids.fresh();
+        c.tracks.insert(track, dummy_track());
+        let pl: PlacementId = c.ids.fresh();
+        c.arrangement.placements.insert(
+            pl,
+            crate::arrangement::Placement {
+                clip,
+                start: MusicalTime::ZERO,
+                bindings: vec![
+                    crate::arrangement::PartBinding { part, track, transpose: 0 },
+                    crate::arrangement::PartBinding { part: c.ids.fresh(), track, transpose: 0 },
+                ],
+            },
+        );
+        let before = c.clone();
+        let mut h = History::default();
+
+        // remove the first binding; undo restores it at index 0
+        h.execute(&mut c, Box::new(RemovePartBinding { placement: pl, part }));
+        assert_eq!(c.arrangement.placements[&pl].bindings.len(), 1);
+        assert!(c.arrangement.placements[&pl].bindings.iter().all(|b| b.part != part));
+
+        h.undo(&mut c);
+        assert_eq!(c, before);
+        assert_eq!(c.arrangement.placements[&pl].bindings[0].part, part);
     }
 
     #[test]
