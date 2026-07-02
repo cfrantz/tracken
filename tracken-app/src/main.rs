@@ -15,6 +15,7 @@ mod notation;
 mod platform;
 
 /// Font Awesome 5 (free) icon codepoints for UI toolbar / command icons.
+/// Only the glyphs listed in `FA_RANGE` below are rasterized into the atlas.
 #[allow(dead_code)]
 mod font_awesome_5;
 
@@ -43,11 +44,27 @@ fn main() {
     // scale glyphs back to logical units so the UI is crisp and correctly sized.
     imgui_context.style_mut().scale_all_sizes(hidpi);
 
-    // UI font (DPI-scaled), then Leland sized for the chosen staff space (kept
-    // alive for the whole run so the atlas references stay valid).
-    imgui_context.fonts().add_font(&[imgui::FontSource::DefaultFontData {
-        config: Some(imgui::FontConfig { size_pixels: 13.0 * hidpi, ..Default::default() }),
-    }]);
+    // UI font (DPI-scaled) with Font Awesome merged in for icon buttons, then
+    // Leland sized for the chosen staff space (font bytes kept alive for the
+    // whole run so the atlas references stay valid).
+    let fa_bytes =
+        std::fs::read("assets/fontawesome-webfont.ttf").expect("assets/fontawesome-webfont.ttf present");
+    // Transport block: arrows, step/fast backward/forward, backward, play,
+    // pause, stop, forward, eject (f047-f052).
+    static FA_RANGE: [u32; 3] = [0xf047, 0xf052, 0];
+    imgui_context.fonts().add_font(&[
+        imgui::FontSource::DefaultFontData {
+            config: Some(imgui::FontConfig { size_pixels: 13.0 * hidpi, ..Default::default() }),
+        },
+        imgui::FontSource::TtfData {
+            data: &fa_bytes,
+            size_pixels: 13.0 * hidpi,
+            config: Some(imgui::FontConfig {
+                glyph_ranges: imgui::FontGlyphRanges::from_slice(&FA_RANGE),
+                ..Default::default()
+            }),
+        },
+    ]);
     let leland_bytes = std::fs::read("assets/Leland.otf").expect("assets/Leland.otf present");
     let mut ranges: Vec<u32> = vec![0x20, 0x7E];
     for g in tracken_core::smufl::Glyph::ALL {

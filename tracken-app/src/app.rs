@@ -22,6 +22,7 @@ use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
 use tracken_engine::{soundfont_presets, Engine, PresetInfo};
 
+use crate::font_awesome_5 as fa;
 use crate::notation::{draw_layout, RenderOpts, VoicePalette};
 
 /// Track-roster + instrument-editor panels (child module so it can reach the
@@ -267,17 +268,19 @@ impl App {
             .size([1100.0, 240.0], imgui::Condition::FirstUseEver)
             .build(|| {
                 // Composition transport: play the whole arrangement.
-                if ui.button("Play") {
-                    self.play_composition();
-                }
-                ui.same_line();
-                if ui.button("Stop##comp") {
-                    self.stop();
+                match transport_cluster(ui, "comp", "composition") {
+                    TransportAction::Play => self.play_composition(),
+                    TransportAction::Stop => self.stop(),
+                    TransportAction::None => {}
                 }
                 if let Some(e) = &self.engine {
                     let active = self.play_scope == PlayScope::Composition && e.is_playing();
                     ui.same_line();
-                    ui.text(format!("{:.2}s {}", e.playhead_seconds(), if active { ">" } else { "[]" }));
+                    ui.text(format!(
+                        "{:.2}s {}",
+                        e.playhead_seconds(),
+                        if active { fa::ICON_PLAY } else { fa::ICON_STOP }
+                    ));
                 }
                 ui.separator();
                 if ui.button("Add clip") {
@@ -538,17 +541,19 @@ impl App {
 
     fn transport_row(&mut self, ui: &imgui::Ui) {
         // Fragment transport: audition the open clip in isolation.
-        if ui.button("Play Fragment") {
-            self.play_fragment();
-        }
-        ui.same_line();
-        if ui.button("Stop##frag") {
-            self.stop();
+        match transport_cluster(ui, "frag", "fragment") {
+            TransportAction::Play => self.play_fragment(),
+            TransportAction::Stop => self.stop(),
+            TransportAction::None => {}
         }
         if let Some(e) = &self.engine {
             let active = self.play_scope == PlayScope::Fragment && e.is_playing();
             ui.same_line();
-            ui.text(format!("{:.2}s {}", e.playhead_seconds(), if active { ">" } else { "[]" }));
+            ui.text(format!(
+                "{:.2}s {}",
+                e.playhead_seconds(),
+                if active { fa::ICON_PLAY } else { fa::ICON_STOP }
+            ));
         }
         ui.same_line();
         if ui.button("Undo") {
@@ -570,25 +575,36 @@ impl App {
             ("16th", MusicalDuration::frac(1, 4)),
         ] {
             ui.same_line();
-            if self.duration == dur {
-                ui.text(format!("[{label}]"));
-            } else if ui.button(label) {
+            if selected_button(ui, label, self.duration == dur) {
                 self.set_duration(dur);
             }
         }
 
         ui.same_line();
         ui.text("  Grid:");
-        for (label, g) in [
+        ui.same_line();
+        let grid_options = [
             ("1/4", MusicalDuration::quarters(1)),
             ("1/8", MusicalDuration::frac(1, 2)),
             ("1/16", MusicalDuration::frac(1, 4)),
-        ] {
-            ui.same_line();
-            if self.grid == g {
-                ui.text(format!("[{label}]"));
-            } else if ui.button(format!("{label}##grid")) {
-                self.grid = g;
+        ];
+        // "No grid" hides the grid lines; a division shows them and sets the
+        // snap step (self.grid keeps driving cursor/arranger snapping).
+        let preview = if self.show_grid {
+            grid_options.iter().find(|(_, g)| *g == self.grid).map_or("custom", |(l, _)| l)
+        } else {
+            "No grid"
+        };
+        ui.set_next_item_width(ui.calc_text_size("No grid")[0] + ui.frame_height() * 2.0);
+        if let Some(_c) = ui.begin_combo("##gridsel", preview) {
+            if ui.selectable_config("No grid").selected(!self.show_grid).build() {
+                self.show_grid = false;
+            }
+            for (label, g) in grid_options {
+                if ui.selectable_config(label).selected(self.show_grid && self.grid == g).build() {
+                    self.grid = g;
+                    self.show_grid = true;
+                }
             }
         }
 
@@ -602,9 +618,7 @@ impl App {
             .unwrap_or_default();
         for (id, name) in parts {
             ui.same_line();
-            if self.active_part == id {
-                ui.text(format!("[{name}]"));
-            } else if ui.button(&name) {
+            if selected_button(ui, &name, self.active_part == id) {
                 self.active_part = id;
                 self.active_voice = 0;
             }
@@ -619,9 +633,7 @@ impl App {
         ui.text("Voice:");
         for idx in self.voice_indices() {
             ui.same_line();
-            if self.active_voice == idx {
-                ui.text(format!("[V{idx}]"));
-            } else if ui.button(format!("V{idx}")) {
+            if selected_button(ui, format!("V{idx}"), self.active_voice == idx) {
                 self.active_voice = idx;
             }
         }
@@ -645,8 +657,6 @@ impl App {
         self.articulation_selector(ui);
         ui.same_line();
         ui.checkbox("Rests", &mut self.show_rests);
-        ui.same_line();
-        ui.checkbox("Grid", &mut self.show_grid);
         ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
     }
@@ -1787,6 +1797,53 @@ impl App {
             self.recompute();
         }
     }
+}
+
+enum TransportAction {
+    None,
+    Play,
+    Stop,
+}
+
+/// An icon transport cluster: reverse / play / stop / forward. Seek is not
+/// implemented in the engine yet, so reverse and forward render disabled.
+fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str) -> TransportAction {
+    let mut action = TransportAction::None;
+    ui.enabled(false, || {
+        ui.button(format!("{}##rev{id}", fa::ICON_BACKWARD));
+        ui.same_line();
+    });
+    if ui.button(format!("{}##play{id}", fa::ICON_PLAY)) {
+        action = TransportAction::Play;
+    }
+    if ui.is_item_hovered() {
+        ui.tooltip_text(format!("Play {what}"));
+    }
+    ui.same_line();
+    if ui.button(format!("{}##stop{id}", fa::ICON_STOP)) {
+        action = TransportAction::Stop;
+    }
+    if ui.is_item_hovered() {
+        ui.tooltip_text("Stop");
+    }
+    ui.enabled(false, || {
+        ui.same_line();
+        ui.button(format!("{}##fwd{id}", fa::ICON_FORWARD));
+    });
+    action
+}
+
+/// A button that renders in the accent (active) color while selected, so
+/// mutually-exclusive choices read as a persistent toggle group.
+fn selected_button(ui: &imgui::Ui, label: impl AsRef<str>, selected: bool) -> bool {
+    let _tokens = selected.then(|| {
+        let accent = ui.style_color(imgui::StyleColor::ButtonActive);
+        (
+            ui.push_style_color(imgui::StyleColor::Button, accent),
+            ui.push_style_color(imgui::StyleColor::ButtonHovered, accent),
+        )
+    });
+    ui.button(label)
 }
 
 /// True if a drag moved beyond a small click threshold.
