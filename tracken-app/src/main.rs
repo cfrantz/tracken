@@ -11,6 +11,7 @@ use tracken_core::FontMetrics;
 use winit::event::{Event, WindowEvent};
 
 mod app;
+mod docking;
 mod notation;
 mod platform;
 
@@ -26,6 +27,7 @@ fn main() {
     let (event_loop, window, surface, context) = platform::create_window("Tracken");
 
     let mut imgui_context = imgui::Context::create();
+    imgui_context.io_mut().config_flags |= imgui::ConfigFlags::DOCKING_ENABLE;
     // Persist window/panel layout across runs (imgui.ini in the user config
     // dir, e.g. ~/.config/tracken/); fall back to the working directory.
     let ini_path = directories::ProjectDirs::from("", "", "tracken")

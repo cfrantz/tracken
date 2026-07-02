@@ -2170,6 +2170,7 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 name = "tracken-app"
 version = "0.0.0"
 dependencies = [
+ "bitflags 2.13.0",
  "directories",
  "glow",
  "glutin",

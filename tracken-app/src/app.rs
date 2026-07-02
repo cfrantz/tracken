@@ -22,6 +22,7 @@ use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
 use tracken_engine::{soundfont_presets, Engine, PresetInfo};
 
+use crate::docking::{Dock, DockNodeFlags};
 use crate::font_awesome_5 as fa;
 use crate::notation::{draw_layout, RenderOpts, VoicePalette};
 
@@ -249,23 +250,20 @@ impl App {
             });
         });
 
-        ui.window("Tracken")
-            .position([20.0, 20.0], imgui::Condition::FirstUseEver)
-            .size([1100.0, 680.0], imgui::Condition::FirstUseEver)
-            .build(|| {
-                self.transport_row(ui);
-                ui.separator();
-                self.toolbar(ui);
-                ui.separator();
-                self.canvas(ui);
-                ui.separator();
-                ui.text_disabled(&self.status);
-                ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
-            });
+        self.dockspace(ui);
+
+        ui.window("Tracken").build(|| {
+            self.transport_row(ui);
+            ui.separator();
+            self.toolbar(ui);
+            ui.separator();
+            self.canvas(ui);
+            ui.separator();
+            ui.text_disabled(&self.status);
+            ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
+        });
 
         ui.window("Arranger")
-            .position([20.0, 720.0], imgui::Condition::FirstUseEver)
-            .size([1100.0, 240.0], imgui::Condition::FirstUseEver)
             .build(|| {
                 // Composition transport: play the whole arrangement.
                 match transport_cluster(ui, "comp", "composition") {
@@ -329,11 +327,38 @@ impl App {
         self.instruments_panel(ui);
     }
 
-    fn clips_panel(&mut self, ui: &imgui::Ui) {
-        ui.window("Clips")
-            .position([1140.0, 20.0], imgui::Condition::FirstUseEver)
-            .size([230.0, 320.0], imgui::Condition::FirstUseEver)
+    /// Fullscreen pass-through dockspace all the app windows dock into. The
+    /// arrangement persists via imgui.ini; the default layout is built only
+    /// when the dockspace node doesn't exist yet (first run / deleted ini).
+    fn dockspace(&mut self, ui: &imgui::Ui) {
+        let (pos, size) = crate::docking::main_viewport_work_rect();
+        let _pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+        let _round = ui.push_style_var(imgui::StyleVar::WindowRounding(0.0));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
+        ui.window("##dockhost")
+            .position(pos, imgui::Condition::Always)
+            .size(size, imgui::Condition::Always)
+            .flags(
+                imgui::WindowFlags::NO_TITLE_BAR
+                    | imgui::WindowFlags::NO_COLLAPSE
+                    | imgui::WindowFlags::NO_RESIZE
+                    | imgui::WindowFlags::NO_MOVE
+                    | imgui::WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS
+                    | imgui::WindowFlags::NO_NAV_FOCUS
+                    | imgui::WindowFlags::NO_BACKGROUND
+                    | imgui::WindowFlags::NO_DOCKING,
+            )
             .build(|| {
+                let ds = ui.new_id_str("TrackenDockSpace");
+                if !Dock.dock_builder_has_node(ds) {
+                    build_default_layout(ds, size);
+                }
+                Dock.dock_space(ds, [0.0, 0.0], DockNodeFlags::PASS_THRU_CENTRAL_NODE);
+            });
+    }
+
+    fn clips_panel(&mut self, ui: &imgui::Ui) {
+        ui.window("Clips").build(|| {
                 if ui.button("New") {
                     self.new_clip();
                 }
@@ -1797,6 +1822,21 @@ impl App {
             self.recompute();
         }
     }
+}
+
+/// Default dock layout: editor center, arranger bottom, roster panels right.
+fn build_default_layout(ds: imgui::Id, size: [f32; 2]) {
+    Dock.dock_builder_remove_node(ds);
+    Dock.dock_builder_add_node(ds, DockNodeFlags::DOCK_SPACE);
+    Dock.dock_builder_set_node_size(ds, size);
+    let (bottom, rest) = Dock.dock_builder_split_node(ds, imgui::Direction::Down, 0.30);
+    let (right, editor) = Dock.dock_builder_split_node(rest, imgui::Direction::Right, 0.22);
+    Dock.dock_builder_dock_window("Tracken", editor);
+    Dock.dock_builder_dock_window("Arranger", bottom);
+    Dock.dock_builder_dock_window("Tracks", right);
+    Dock.dock_builder_dock_window("Instruments", right);
+    Dock.dock_builder_dock_window("Clips", right);
+    Dock.dock_builder_finish(ds);
 }
 
 enum TransportAction {

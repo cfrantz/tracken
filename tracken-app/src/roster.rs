@@ -65,10 +65,7 @@ impl App {
     // ---- tracks panel ----
 
     pub(super) fn tracks_panel(&mut self, ui: &Ui) {
-        ui.window("Tracks")
-            .position([1140.0, 360.0], imgui::Condition::FirstUseEver)
-            .size([300.0, 330.0], imgui::Condition::FirstUseEver)
-            .build(|| {
+        ui.window("Tracks").build(|| {
                 if ui.button("Add##track") {
                     self.add_track();
                 }
@@ -318,10 +315,7 @@ impl App {
     // ---- instruments panel ----
 
     pub(super) fn instruments_panel(&mut self, ui: &Ui) {
-        ui.window("Instruments")
-            .position([1140.0, 700.0], imgui::Condition::FirstUseEver)
-            .size([420.0, 260.0], imgui::Condition::FirstUseEver)
-            .build(|| {
+        ui.window("Instruments").build(|| {
                 if ui.button("Add##inst") {
                     self.add_instrument();
                 }
