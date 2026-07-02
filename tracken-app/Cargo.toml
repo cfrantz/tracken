@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+directories = "6"
 glow = "0.14"
 glutin = "0.32.3"
 glutin-winit = "0.5.0"

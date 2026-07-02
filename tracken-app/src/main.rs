@@ -25,7 +25,16 @@ fn main() {
     let (event_loop, window, surface, context) = platform::create_window("Tracken");
 
     let mut imgui_context = imgui::Context::create();
-    imgui_context.set_ini_filename(None);
+    // Persist window/panel layout across runs (imgui.ini in the user config
+    // dir, e.g. ~/.config/tracken/); fall back to the working directory.
+    let ini_path = directories::ProjectDirs::from("", "", "tracken")
+        .map(|d| {
+            let dir = d.config_dir();
+            let _ = std::fs::create_dir_all(dir);
+            dir.join("imgui.ini")
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("imgui.ini"));
+    imgui_context.set_ini_filename(Some(ini_path));
     let mut platform = WinitPlatform::new(&mut imgui_context);
     platform.attach_window(imgui_context.io_mut(), &window, HiDpiMode::Rounded);
     let hidpi = platform.hidpi_factor() as f32;
