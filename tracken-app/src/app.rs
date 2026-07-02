@@ -23,6 +23,11 @@ use tracken_engine::{soundfont_presets, Engine, PresetInfo};
 
 use crate::notation::{draw_layout, RenderOpts, VoicePalette};
 
+/// Track-roster + instrument-editor panels (child module so it can reach the
+/// private `App` fields).
+#[path = "roster.rs"]
+mod roster;
+
 /// Home-row piano: (key, semitone offset from the base octave's C).
 const HOME_ROW: [(Key, i32); 12] = [
     (Key::Z, 0),
@@ -115,6 +120,8 @@ pub struct App {
     press_note: Option<NoteId>,
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
+    sel_track: Option<TrackId>,
+    sel_inst: Option<InstrumentId>,
     rename_buf: String,
     path: Option<PathBuf>,
     play_scope: PlayScope,
@@ -162,6 +169,8 @@ impl App {
             press_note: None,
             arr_selection: None,
             arr_drag: None,
+            sel_track: None, // load_comp/rebuild below default these
+            sel_inst: None,
             rename_buf,
             path: None,
             play_scope: PlayScope::Composition,
@@ -171,6 +180,8 @@ impl App {
             chord_any: false,
             status: String::new(),
         };
+        app.sel_track = app.comp.tracks.keys().next().copied();
+        app.sel_inst = app.comp.instruments.keys().next().copied();
         app.rebuild_engine();
         app
     }
@@ -180,9 +191,10 @@ impl App {
         self.comp
             .backends
             .values()
-            .find_map(|b| match &b.kind {
-                BackendKind::SoundFont { path } => Some(path.clone()),
+            .map(|b| match &b.kind {
+                BackendKind::SoundFont { path } => path.clone(),
             })
+            .next()
             .unwrap_or_else(|| self.default_soundfont.clone())
     }
 
@@ -227,6 +239,10 @@ impl App {
                 }
                 if ui.menu_item("Save As...") {
                     self.file_save_as();
+                }
+                ui.separator();
+                if ui.menu_item("Set SoundFont...") {
+                    self.pick_soundfont();
                 }
             });
         });
@@ -305,6 +321,8 @@ impl App {
             });
 
         self.clips_panel(ui);
+        self.tracks_panel(ui);
+        self.instruments_panel(ui);
     }
 
     fn clips_panel(&mut self, ui: &imgui::Ui) {
@@ -415,6 +433,8 @@ impl App {
         self.selection.clear();
         self.arr_selection = None;
         self.arr_drag = None;
+        self.sel_track = self.comp.tracks.keys().next().copied();
+        self.sel_inst = self.comp.instruments.keys().next().copied();
         self.cursor = MusicalTime::ZERO;
         self.active_voice = 0;
         if let Some(cid) = self.comp.clips.keys().next().copied() {
@@ -598,11 +618,75 @@ impl App {
             self.toggle_tie();
         }
         ui.same_line();
+        ui.text("Art:");
+        ui.same_line();
+        self.articulation_selector(ui);
+        ui.same_line();
         ui.checkbox("Rests", &mut self.show_rests);
         ui.same_line();
         ui.checkbox("Grid", &mut self.show_grid);
         ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
+    }
+
+    /// Instrument bound to the active part (via the clip's default binding).
+    fn active_instrument(&self) -> Option<&Instrument> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        let track = clip.default_binding.iter().find(|db| db.part == self.active_part)?.track;
+        self.comp.instruments.get(&self.comp.tracks.get(&track)?.instrument)
+    }
+
+    /// Combo that applies an articulation override (or the default) to the
+    /// selected notes, as one undo step.
+    fn articulation_selector(&mut self, ui: &imgui::Ui) {
+        let Some(inst) = self.active_instrument() else {
+            ui.text_disabled("(no instrument)");
+            return;
+        };
+        let arts: Vec<(ArticulationId, String)> =
+            inst.articulations.iter().map(|(id, a)| (*id, a.name.clone())).collect();
+        // show the first targeted note's articulation
+        let cur = self.targets().first().and_then(|nid| self.locate_note(*nid)).map(|(_, _, _, n)| n.articulation);
+        let label = match cur {
+            None => "-".to_string(),
+            Some(None) => "(default)".to_string(),
+            Some(Some(aid)) => arts
+                .iter()
+                .find(|(id, _)| *id == aid)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| "?".to_string()),
+        };
+        ui.set_next_item_width(100.0);
+        if let Some(_cb) = ui.begin_combo("##artsel", &label) {
+            if ui.selectable("(default)") {
+                self.apply_articulation(None);
+            }
+            for (aid, name) in arts {
+                if ui.selectable(format!("{name}##art{}", aid.0)) {
+                    self.apply_articulation(Some(aid));
+                }
+            }
+        }
+    }
+
+    fn apply_articulation(&mut self, art: Option<ArticulationId>) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            self.status = "no note selected".into();
+            return;
+        }
+        self.history.begin("set articulation");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                note.articulation = art;
+                self.history.execute(
+                    &mut self.comp,
+                    Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }),
+                );
+            }
+        }
+        self.history.commit();
+        self.recompute();
     }
 
     fn canvas(&mut self, ui: &imgui::Ui) {
@@ -615,7 +699,8 @@ impl App {
             grid_div: self.grid,
             grid_color: [0.50, 0.50, 0.56, 0.18],
         };
-        draw_layout(ui, self.leland, space, &self.layout, origin, &self.palette, &self.metrics, &opts);
+        let palettes = self.part_palettes();
+        draw_layout(ui, self.leland, space, &self.layout, origin, &palettes, &self.metrics, &opts);
         self.draw_overlays(ui, origin);
 
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;

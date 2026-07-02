@@ -45,6 +45,8 @@ pub struct RenderOpts {
 }
 
 /// Draw `layout` at screen-space `origin`, scaling by `space` px per staff space.
+/// `palettes` holds one palette per staff (same order as `layout.staves` — i.e.
+/// clip-part order); the last one covers any extra staves.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_layout(
     ui: &imgui::Ui,
@@ -52,10 +54,11 @@ pub fn draw_layout(
     space: f32,
     layout: &Layout,
     origin: [f32; 2],
-    palette: &VoicePalette,
+    palettes: &[VoicePalette],
     metrics: &FontMetrics,
     opts: &RenderOpts,
 ) {
+    let fallback = VoicePalette::default_palette();
     let dl = ui.get_window_draw_list();
     let ascent = space * ASCENT_PER_SPACE;
     let line_thick = (metrics.staff_line_thickness * space).max(1.0);
@@ -81,7 +84,8 @@ pub fn draw_layout(
         }
     }
 
-    for ps in &layout.staves {
+    for (si, ps) in layout.staves.iter().enumerate() {
+        let palette = palettes.get(si).or(palettes.last()).unwrap_or(&fallback);
         let ox = origin[0];
         let oy = origin[1] + ps.y_offset * space;
 

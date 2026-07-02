@@ -38,7 +38,7 @@ pub fn soundfont_presets(path: &Path) -> Result<Vec<PresetInfo>, Box<dyn std::er
             program: p.get_patch_number().clamp(0, 127) as u8,
         })
         .collect();
-    out.sort_by(|a, b| (a.bank, a.program).cmp(&(b.bank, b.program)));
+    out.sort_by_key(|p| (p.bank, p.program));
     Ok(out)
 }
 
