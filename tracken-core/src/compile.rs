@@ -9,11 +9,13 @@
 //! channel-allocation/stealing pass (for >16 destinations and per-note-bend
 //! microtonal) is deferred; see `docs/DESIGN.md`.
 
+use crate::clip::Part;
 use crate::composition::Composition;
 use crate::ids::ClipId;
-use crate::instrument::MidiArticulation;
+use crate::instrument::{ArticulationTrigger, Instrument, MidiArticulation};
 use crate::note::{Dynamic, Element, Marking, Note};
 use crate::perf::{PerfEvent, PerfMsg, Performance};
+use crate::staff::StaffEventKind;
 use crate::tempo::{TempoCurve, TempoMap};
 use crate::timing::{MusicalDuration, MusicalTime};
 use crate::track::{Track, TrackBacking};
@@ -92,20 +94,27 @@ fn bend_of(cents: i16) -> i16 {
 }
 
 /// Lower one note to backend events on `channel`, applying `transpose`,
-/// `program` (articulation), and microtonal `cents`. `base` is the placement's
-/// start; times come from integrating `tempo`. Shared by `compile` and audition.
+/// `program` (articulation), the track `gain`, and microtonal `cents`. `base` is
+/// the placement's start; times come from integrating `tempo`. Shared by
+/// `compile` and audition. A gain that scales velocity below 1 silences the note.
+#[allow(clippy::too_many_arguments)]
 pub fn lower_note(
     out: &mut Vec<PerfEvent>,
     note: &Note,
     channel: u8,
     transpose: i8,
     program: MidiArticulation,
+    gain: f32,
     base: MusicalTime,
     tempo: &TempoMap,
 ) {
     let on = seconds_at(tempo, base + note.onset);
     let off = seconds_at(tempo, base + note.onset + note.duration);
-    let velocity = velocity_of(note);
+    let velocity = (velocity_of(note) as f32 * gain).round() as i32;
+    if velocity < 1 {
+        return; // gained down to silence
+    }
+    let velocity = velocity.min(127) as u8;
     for pitch in note.pitches.iter() {
         let key = (pitch.midi() + transpose as i32).clamp(0, 127) as u8;
         out.push(PerfEvent {
@@ -164,33 +173,70 @@ fn merge_tied(elements: &[Element]) -> Vec<Note> {
     out
 }
 
-/// Compile the whole composition into a time-sorted [`Performance`].
-pub fn compile(comp: &Composition) -> Performance {
-    let mut events: Vec<PerfEvent> = Vec::new();
+/// True when `track` should sound, given whether any track is soloed.
+fn audible(track: &Track, any_solo: bool) -> bool {
+    !track.state.muted && (!any_solo || track.state.soloed)
+}
 
-    for placement in comp.arrangement.placements.values() {
-        let Some(clip) = comp.clips.get(&placement.clip) else { continue };
-        for b in &placement.bindings {
-            let (Some(part), Some(track)) = (clip.parts.get(&b.part), comp.tracks.get(&b.track))
-            else {
-                continue;
-            };
-            let instrument = comp.instruments.get(&track.instrument);
-            for voice in part.staff.voices.values() {
-                let channel = channel_for(track, voice.index);
-                for n in merge_tied(&voice.elements) {
-                    let program = instrument
-                        .and_then(|i| {
-                            let art = n.articulation.unwrap_or(i.default_articulation);
-                            i.articulations.get(&art).map(|a| a.midi)
-                        })
-                        .unwrap_or(MidiArticulation { bank: 0, program: 0 });
-                    lower_note(&mut events, &n, channel, b.transpose, program, placement.start, &comp.tempo_map);
-                }
-            }
+const NO_PROGRAM: MidiArticulation = MidiArticulation { bank: 0, program: 0 };
+
+/// The program for `note`: an explicit per-note articulation wins; else the
+/// latest technique text at/before the onset selects the articulation whose
+/// trigger matches; else the instrument's default.
+fn resolve_articulation(
+    note: &Note,
+    texts: &[(MusicalTime, &str)],
+    instrument: Option<&Instrument>,
+) -> MidiArticulation {
+    let Some(inst) = instrument else { return NO_PROGRAM };
+    if let Some(a) = note.articulation.and_then(|id| inst.articulations.get(&id)) {
+        return a.midi;
+    }
+    if let Some((_, s)) = texts.iter().rev().find(|(t, _)| *t <= note.onset) {
+        let hit = inst
+            .articulations
+            .values()
+            .find(|a| matches!(&a.trigger, ArticulationTrigger::TechniqueText(t) if t == s));
+        if let Some(a) = hit {
+            return a.midi;
         }
     }
+    inst.articulations.get(&inst.default_articulation).map(|a| a.midi).unwrap_or(NO_PROGRAM)
+}
 
+/// Lower every voice of `part` (bound to `track`) into `events`, applying the
+/// track's instrument/articulations, its gain, `transpose`, and `base`.
+fn lower_part(
+    events: &mut Vec<PerfEvent>,
+    comp: &Composition,
+    part: &Part,
+    track: &Track,
+    transpose: i8,
+    base: MusicalTime,
+) {
+    let instrument = comp.instruments.get(&track.instrument);
+    // Technique-text changes on this staff, in onset order.
+    let mut texts: Vec<(MusicalTime, &str)> = part
+        .staff
+        .events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            StaffEventKind::TechniqueText(s) => Some((e.onset, s.as_str())),
+            _ => None,
+        })
+        .collect();
+    texts.sort_by_key(|(t, _)| *t);
+    for voice in part.staff.voices.values() {
+        let channel = channel_for(track, voice.index);
+        for n in merge_tied(&voice.elements) {
+            let program = resolve_articulation(&n, &texts, instrument);
+            lower_note(events, &n, channel, transpose, program, track.state.gain, base, &comp.tempo_map);
+        }
+    }
+}
+
+/// Time-sort the events and wrap them as a [`Performance`].
+fn finish(mut events: Vec<PerfEvent>) -> Performance {
     events.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.msg.rank().cmp(&b.msg.rank())));
     let end = events
         .iter()
@@ -200,37 +246,45 @@ pub fn compile(comp: &Composition) -> Performance {
     Performance { events, end }
 }
 
+/// Compile the whole composition into a time-sorted [`Performance`].
+pub fn compile(comp: &Composition) -> Performance {
+    let mut events: Vec<PerfEvent> = Vec::new();
+    let any_solo = comp.tracks.values().any(|t| t.state.soloed);
+
+    for placement in comp.arrangement.placements.values() {
+        let Some(clip) = comp.clips.get(&placement.clip) else { continue };
+        for b in &placement.bindings {
+            let (Some(part), Some(track)) = (clip.parts.get(&b.part), comp.tracks.get(&b.track))
+            else {
+                continue;
+            };
+            if !audible(track, any_solo) {
+                continue;
+            }
+            lower_part(&mut events, comp, part, track, b.transpose, placement.start);
+        }
+    }
+
+    finish(events)
+}
+
 /// Compile a single clip in isolation (its default bindings, at time 0, no
 /// per-placement transpose) — for the fragment/audition transport.
 pub fn compile_clip(comp: &Composition, clip_id: ClipId) -> Performance {
     let mut events: Vec<PerfEvent> = Vec::new();
+    let any_solo = comp.tracks.values().any(|t| t.state.soloed);
     if let Some(clip) = comp.clips.get(&clip_id) {
         for db in &clip.default_binding {
             let (Some(part), Some(track)) = (clip.parts.get(&db.part), comp.tracks.get(&db.track)) else {
                 continue;
             };
-            let instrument = comp.instruments.get(&track.instrument);
-            for voice in part.staff.voices.values() {
-                let channel = channel_for(track, voice.index);
-                for n in merge_tied(&voice.elements) {
-                    let program = instrument
-                        .and_then(|i| {
-                            let art = n.articulation.unwrap_or(i.default_articulation);
-                            i.articulations.get(&art).map(|a| a.midi)
-                        })
-                        .unwrap_or(MidiArticulation { bank: 0, program: 0 });
-                    lower_note(&mut events, &n, channel, 0, program, MusicalTime::ZERO, &comp.tempo_map);
-                }
+            if !audible(track, any_solo) {
+                continue;
             }
+            lower_part(&mut events, comp, part, track, 0, MusicalTime::ZERO);
         }
     }
-    events.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.msg.rank().cmp(&b.msg.rank())));
-    let end = events
-        .iter()
-        .filter(|e| matches!(e.msg, PerfMsg::NoteOff { .. }))
-        .map(|e| e.time)
-        .fold(0.0, f64::max);
-    Performance { events, end }
+    finish(events)
 }
 
 #[cfg(test)]
@@ -358,5 +412,124 @@ mod tests {
         assert_eq!(perf.events[2].msg, PerfMsg::NoteOff { key: 72 });
         assert!((perf.events[2].time - 0.5).abs() < 1e-9);
         assert!((perf.end - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn muted_track_is_silent() {
+        let mut c = one_note_comp();
+        c.tracks.values_mut().next().unwrap().state.muted = true;
+        assert!(compile(&c).events.is_empty());
+    }
+
+    #[test]
+    fn solo_isolates_track() {
+        // Second track on channel 5 + a second placement binding the same part to it.
+        let mut c = one_note_comp();
+        let inst = *c.instruments.keys().next().unwrap();
+        let part = *c.clips.values().next().unwrap().parts.keys().next().unwrap();
+        let clip = *c.clips.keys().next().unwrap();
+        let track2: TrackId = c.ids.fresh();
+        c.tracks.insert(
+            track2,
+            Track {
+                name: "t2".into(),
+                instrument: inst,
+                backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 5 }),
+                state: Default::default(),
+            },
+        );
+        let pl2: PlacementId = c.ids.fresh();
+        c.arrangement.placements.insert(
+            pl2,
+            crate::arrangement::Placement {
+                clip,
+                start: MusicalTime::quarters(0),
+                bindings: vec![crate::arrangement::PartBinding { part, track: track2, transpose: 0 }],
+            },
+        );
+        assert_eq!(compile(&c).events.len(), 6, "both tracks sound without solo");
+
+        c.tracks.get_mut(&track2).unwrap().state.soloed = true;
+        let perf = compile(&c);
+        assert_eq!(perf.events.len(), 3, "solo silences the other track");
+        assert!(perf.events.iter().all(|e| e.channel == 5));
+    }
+
+    #[test]
+    fn gain_scales_velocity() {
+        let mut c = one_note_comp();
+        c.tracks.values_mut().next().unwrap().state.gain = 0.5;
+        let perf = compile(&c);
+        assert_eq!(perf.events[1].msg, PerfMsg::NoteOn { key: 72, velocity: 40 });
+    }
+
+    #[test]
+    fn zero_gain_is_silent() {
+        let mut c = one_note_comp();
+        c.tracks.values_mut().next().unwrap().state.gain = 0.0;
+        assert!(compile(&c).events.is_empty());
+    }
+
+    /// Add a "pizz." articulation (program 45) to the comp's instrument and
+    /// return its id.
+    fn add_pizz(c: &mut Composition) -> ArticulationId {
+        let pizz: ArticulationId = c.ids.fresh();
+        c.instruments.values_mut().next().unwrap().articulations.insert(
+            pizz,
+            Articulation {
+                name: "pizz".into(),
+                trigger: ArticulationTrigger::TechniqueText("pizz.".into()),
+                midi: MidiArticulation { bank: 0, program: 45 },
+            },
+        );
+        pizz
+    }
+
+    #[test]
+    fn technique_text_selects_articulation() {
+        let mut c = one_note_comp();
+        add_pizz(&mut c);
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        part.staff.events.push(crate::staff::StaffEvent {
+            onset: MusicalTime::ZERO,
+            kind: StaffEventKind::TechniqueText("pizz.".into()),
+        });
+        let perf = compile(&c);
+        assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 45 });
+    }
+
+    #[test]
+    fn technique_text_applies_from_its_onset() {
+        // Text at beat 2 must not affect a note at beat 0.
+        let mut c = one_note_comp();
+        add_pizz(&mut c);
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        part.staff.events.push(crate::staff::StaffEvent {
+            onset: MusicalTime::quarters(2),
+            kind: StaffEventKind::TechniqueText("pizz.".into()),
+        });
+        let perf = compile(&c);
+        assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 40 });
+    }
+
+    #[test]
+    fn per_note_articulation_beats_technique_text() {
+        let mut c = one_note_comp();
+        add_pizz(&mut c);
+        let arco = *c.instruments.values().next().unwrap().articulations.keys().next().unwrap();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        part.staff.events.push(crate::staff::StaffEvent {
+            onset: MusicalTime::ZERO,
+            kind: StaffEventKind::TechniqueText("pizz.".into()),
+        });
+        for v in part.staff.voices.values_mut() {
+            for e in &mut v.elements {
+                if let Element::Note(n) = e {
+                    n.articulation = Some(arco);
+                }
+            }
+        }
+        let perf = compile(&c);
+        assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 40 });
     }
 }

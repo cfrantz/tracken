@@ -8,9 +8,11 @@
 //! IndexMap-backed collections preserve order, and removals record the exact
 //! index so undo restores position, not just membership.
 
+use crate::backend::Backend;
 use crate::clip::Clip;
 use crate::composition::Composition;
-use crate::ids::{ClipId, NoteId, PartId, PlacementId, TrackId, VoiceId};
+use crate::ids::{BackendId, ClipId, InstrumentId, NoteId, PartId, PlacementId, TrackId, VoiceId};
+use crate::instrument::Instrument;
 use crate::note::{Element, Note};
 use crate::track::Track;
 
@@ -182,6 +184,33 @@ macro_rules! map_commands {
 
 map_commands!(AddTrack, RemoveTrack, tracks, TrackId, Track, "track");
 map_commands!(AddClip, RemoveClip, clips, ClipId, Clip, "clip");
+map_commands!(AddInstrument, RemoveInstrument, instruments, InstrumentId, Instrument, "instrument");
+
+/// Generates a whole-value replace command over an `IndexMap` field of the
+/// `Composition`; the inverse carries the previous value.
+macro_rules! set_command {
+    ($name:ident, $field:ident, $id:ty, $val:ty, $label:literal) => {
+        #[derive(Debug)]
+        pub struct $name {
+            pub id: $id,
+            pub value: $val,
+        }
+        impl Command for $name {
+            fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+                let v = comp.$field.get_mut(&self.id).expect(concat!($label, ": target must exist"));
+                let old = std::mem::replace(v, self.value.clone());
+                Box::new($name { id: self.id, value: old })
+            }
+            fn label(&self) -> String {
+                $label.to_string()
+            }
+        }
+    };
+}
+
+set_command!(SetTrack, tracks, TrackId, Track, "Edit track");
+set_command!(SetInstrument, instruments, InstrumentId, Instrument, "Edit instrument");
+set_command!(SetBackend, backends, BackendId, Backend, "Set SoundFont");
 
 // Placements live under `arrangement`, so they're written out by hand.
 #[derive(Debug)]
