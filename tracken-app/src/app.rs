@@ -14,7 +14,7 @@ use imgui::Key;
 use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
-    RenameClip, SetBindingTrack, SetBindingTranspose, SetClipLength, SetDefaultBind, SetNote,
+    RenameClip, SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
     SetPlacementStart,
 };
 use tracken_core::layout::{layout_clip, measure_starts, proportional_x, Layout};
@@ -30,6 +30,11 @@ use crate::notation::{draw_layout, RenderOpts, VoicePalette};
 /// private `App` fields).
 #[path = "roster.rs"]
 mod roster;
+
+/// Fragment tab bar + gutter/notation editor body (child module so it can
+/// reach the private `App` fields).
+#[path = "editor.rs"]
+mod editor;
 
 /// Home-row piano: (key, semitone offset from the base octave's C).
 const HOME_ROW: [(Key, i32); 12] = [
@@ -97,6 +102,10 @@ pub struct App {
     comp: Composition,
     history: History,
     clip: ClipId,
+    /// Fragments open as editor tabs, in tab order.
+    open_clips: Vec<ClipId>,
+    /// Tab to force-select next frame (programmatic clip selection).
+    pending_tab: Option<ClipId>,
     layout: Layout,
     metrics: FontMetrics,
     leland: imgui::FontId,
@@ -150,6 +159,8 @@ impl App {
             comp,
             history: History::default(),
             clip,
+            open_clips: vec![clip],
+            pending_tab: None,
             layout,
             metrics,
             leland,
@@ -222,6 +233,7 @@ impl App {
     }
 
     pub fn frame(&mut self, ui: &imgui::Ui) {
+        self.validate_ui_state();
         self.handle_keys(ui);
 
         ui.main_menu_bar(|| {
@@ -253,12 +265,16 @@ impl App {
         self.dockspace(ui);
 
         ui.window("Tracken").build(|| {
+            self.fragment_tabs(ui);
+            if self.open_clips.is_empty() {
+                ui.text_disabled("no fragment open — use + to create or reopen one");
+                return;
+            }
             self.transport_row(ui);
             ui.separator();
             self.toolbar(ui);
             ui.separator();
-            self.canvas(ui);
-            ui.separator();
+            self.editor_body(ui);
             ui.text_disabled(&self.status);
             ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
         });
@@ -282,7 +298,7 @@ impl App {
                 }
                 ui.separator();
                 if ui.button("Add clip") {
-                    self.arr_add_placement();
+                    self.arr_add_placement(self.clip);
                 }
                 ui.same_line();
                 if ui.button("Delete##arr") {
@@ -364,7 +380,7 @@ impl App {
                 }
                 ui.same_line();
                 if ui.button("Place") {
-                    self.arr_add_placement();
+                    self.arr_add_placement(self.clip);
                 }
                 ui.same_line();
                 if ui.button("Delete##clip") {
@@ -384,13 +400,10 @@ impl App {
                 // explicit length (auto-grows on entry; trailing bars trimmable)
                 if let Some(clip) = self.comp.clips.get(&self.clip) {
                     let len = clip.length;
-                    let bar = clip.meter_map.measure_len_at(len.0);
                     ui.text(format!("Length: {:.1}q", len.as_quarters_f64()));
                     ui.same_line();
                     if ui.small_button("+bar") {
-                        let length = MusicalDuration(len.0 + bar);
-                        self.history.execute(&mut self.comp, Box::new(SetClipLength { id: self.clip, length }));
-                        self.recompute();
+                        self.grow_clip_by_bar();
                     }
                     ui.same_line();
                     if ui.small_button("-bar") {
@@ -494,12 +507,18 @@ impl App {
         if let Some(clip) = self.comp.clips.get(&self.clip) {
             self.layout = layout_clip(clip, &self.metrics);
         }
+        self.open_clips = vec![self.clip];
+        self.pending_tab = None;
         // The opened file may name a different SoundFont.
         self.rebuild_engine();
     }
 
     fn select_clip(&mut self, id: ClipId) {
         self.clip = id;
+        if !self.open_clips.contains(&id) {
+            self.open_clips.push(id);
+        }
+        self.pending_tab = Some(id);
         if let Some(c) = self.comp.clips.get(&id) {
             self.rename_buf = c.name.clone();
             if let Some(first) = c.parts.keys().next().copied() {
@@ -510,6 +529,27 @@ impl App {
         self.cursor = MusicalTime::ZERO;
         self.selection.clear();
         self.recompute();
+    }
+
+    /// Repair UI references after undo/redo or deletions: prune closed/deleted
+    /// tabs and re-point the active clip/part when they no longer exist.
+    fn validate_ui_state(&mut self) {
+        self.open_clips.retain(|id| self.comp.clips.contains_key(id));
+        if !self.comp.clips.contains_key(&self.clip) {
+            let fallback =
+                self.open_clips.first().copied().or_else(|| self.comp.clips.keys().next().copied());
+            if let Some(id) = fallback {
+                self.select_clip(id);
+            }
+        }
+        if let Some(c) = self.comp.clips.get(&self.clip) {
+            if !c.parts.contains_key(&self.active_part) {
+                if let Some(p) = c.parts.keys().next().copied() {
+                    self.active_part = p;
+                    self.active_voice = 0;
+                }
+            }
+        }
     }
 
     fn new_clip(&mut self) {
@@ -633,27 +673,6 @@ impl App {
             }
         }
 
-        // Active part (staff) selector.
-        ui.text("Staff:");
-        let parts: Vec<(PartId, String)> = self
-            .comp
-            .clips
-            .get(&self.clip)
-            .map(|c| c.parts.iter().map(|(id, p)| (*id, p.name.clone())).collect())
-            .unwrap_or_default();
-        for (id, name) in parts {
-            ui.same_line();
-            if selected_button(ui, &name, self.active_part == id) {
-                self.active_part = id;
-                self.active_voice = 0;
-            }
-        }
-        // Which track (and so which instrument) this staff plays through.
-        ui.same_line();
-        ui.text(" on ");
-        ui.same_line();
-        self.binding_selector(ui);
-
         // Active voice selector (voices of the active part).
         ui.text("Voice:");
         for idx in self.voice_indices() {
@@ -684,38 +703,6 @@ impl App {
         ui.checkbox("Rests", &mut self.show_rests);
         ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
-    }
-
-    /// Combo choosing the active part's default-bound track — the destination
-    /// note entry, audition, and the fragment transport play through.
-    fn binding_selector(&mut self, ui: &imgui::Ui) {
-        let cur = self.bound_track(self.active_part);
-        let label = cur
-            .and_then(|tid| self.comp.tracks.get(&tid))
-            .map(|t| {
-                let inst = self
-                    .comp
-                    .instruments
-                    .get(&t.instrument)
-                    .map(|i| i.name.as_str())
-                    .unwrap_or("?");
-                format!("{} ({inst})", t.name)
-            })
-            .unwrap_or_else(|| "(unbound)".to_string());
-        ui.set_next_item_width(180.0);
-        if let Some(_cb) = ui.begin_combo("##bindsel", &label) {
-            let tracks: Vec<(TrackId, String)> =
-                self.comp.tracks.iter().map(|(id, t)| (*id, t.name.clone())).collect();
-            for (tid, tname) in tracks {
-                if ui.selectable_config(format!("{tname}##bind{}", tid.0)).selected(cur == Some(tid)).build() {
-                    self.history.execute(
-                        &mut self.comp,
-                        Box::new(SetDefaultBind { clip: self.clip, part: self.active_part, track: Some(tid) }),
-                    );
-                    self.recompute();
-                }
-            }
-        }
     }
 
     /// Instrument bound to the active part (via the clip's default binding).
@@ -1774,8 +1761,8 @@ impl App {
         self.recompute();
     }
 
-    fn arr_add_placement(&mut self) {
-        let clip_id = self.clip;
+    /// Place `clip_id` at the end of the arrangement with its default bindings.
+    fn arr_add_placement(&mut self, clip_id: ClipId) {
         let bindings: Vec<PartBinding> = match self.comp.clips.get(&clip_id) {
             Some(clip) => clip
                 .default_binding

@@ -51,9 +51,9 @@ fn main() {
     // whole run so the atlas references stay valid).
     let fa_bytes =
         std::fs::read("assets/fontawesome-webfont.ttf").expect("assets/fontawesome-webfont.ttf present");
-    // Transport block: arrows, step/fast backward/forward, backward, play,
-    // pause, stop, forward, eject (f047-f052).
-    static FA_RANGE: [u32; 3] = [0xf047, 0xf052, 0];
+    // Transport block (step/fast backward/forward, backward, play, pause,
+    // stop, forward, eject) plus the "bars" drag grip.
+    static FA_RANGE: [u32; 5] = [0xf048, 0xf052, 0xf0c9, 0xf0c9, 0];
     imgui_context.fonts().add_font(&[
         imgui::FontSource::DefaultFontData {
             config: Some(imgui::FontConfig { size_pixels: 13.0 * hidpi, ..Default::default() }),

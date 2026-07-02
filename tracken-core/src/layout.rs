@@ -29,8 +29,8 @@ use crate::timing::{MusicalDuration, MusicalTime};
 const QUARTER_WIDTH: f32 = 6.0; // horizontal space per quarter note
 const NOTES_START: f32 = 6.0; // x where note content begins (after clef + time signature)
 const STEM_LENGTH: f32 = 3.5;
-const STAFF_HEIGHT: f32 = 4.0; // 4 spaces between the 5 lines
-const STAFF_GAP: f32 = 6.0; // vertical gap between staves
+pub const STAFF_HEIGHT: f32 = 4.0; // 4 spaces between the 5 lines
+pub const STAFF_GAP: f32 = 6.0; // vertical gap between staves
 const LEDGER_EXT: f32 = 0.3; // ledger overhang each side of a notehead
 const ACCIDENTAL_GAP: f32 = 0.25;
 const DOT_GAP: f32 = 0.3;

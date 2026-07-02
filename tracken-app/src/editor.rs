@@ -1,0 +1,401 @@
+//! The DAW-style editor body: a tab bar of open fragments, and per-part rows
+//! with a fixed control gutter on the left and the notation canvas on the
+//! right (two child windows with synced vertical scroll).
+
+use imgui::Ui;
+use indexmap::IndexMap;
+use tracken_core::command::{
+    AddClip, AddPart, RemovePart, RemovePartBinding, RenameClip, SetClipLength, SetDefaultBind,
+};
+use tracken_core::layout::{STAFF_GAP, STAFF_HEIGHT};
+use tracken_core::*;
+
+use super::{selected_button, App};
+use crate::font_awesome_5 as fa;
+
+/// Width of the track-control gutter left of the notation canvas.
+const GUTTER_W: f32 = 180.0;
+
+/// Vertical padding above the first staff inside the canvas (px); must match
+/// the origin offset in `App::canvas`.
+const CANVAS_PAD_Y: f32 = 24.0;
+
+impl App {
+    // ---- fragment tab bar ----
+
+    pub(super) fn fragment_tabs(&mut self, ui: &Ui) {
+        let Some(_tb) = ui.tab_bar_with_flags(
+            "##frags",
+            imgui::TabBarFlags::REORDERABLE
+                | imgui::TabBarFlags::AUTO_SELECT_NEW_TABS
+                | imgui::TabBarFlags::FITTING_POLICY_SCROLL,
+        ) else {
+            return;
+        };
+
+        for id in self.open_clips.clone() {
+            let Some(name) = self.comp.clips.get(&id).map(|c| c.name.clone()) else { continue };
+            let mut open = true;
+            let mut flags = imgui::TabItemFlags::empty();
+            if self.pending_tab == Some(id) {
+                flags |= imgui::TabItemFlags::SET_SELECTED;
+                self.pending_tab = None;
+            }
+            // ### keeps the tab's identity stable across renames. Dropping the
+            // token immediately keeps the popup ids below outside the tab's id
+            // scope regardless of which tab is selected.
+            let selected = ui
+                .tab_item_with_flags(format!("{name}###frag{}", id.0), Some(&mut open), flags)
+                .is_some();
+            if ui.is_item_clicked_with_button(imgui::MouseButton::Right) {
+                self.rename_buf = name.clone();
+                ui.open_popup(format!("fragctx{}", id.0));
+            }
+            if selected && self.clip != id {
+                self.select_clip(id);
+            }
+            self.fragment_context_menu(ui, id);
+            if !open {
+                // closing a tab only hides the fragment; the clip stays in the file
+                self.open_clips.retain(|c| *c != id);
+                if self.clip == id {
+                    if let Some(next) = self.open_clips.first().copied() {
+                        self.select_clip(next);
+                    }
+                }
+            }
+        }
+
+        if crate::docking::tab_item_button("+##fragnew", imgui::TabItemFlags::TRAILING) {
+            ui.open_popup("fragnew");
+        }
+        ui.popup("fragnew", || {
+            if ui.menu_item("New fragment") {
+                self.new_clip();
+            }
+            let closed: Vec<(ClipId, String)> = self
+                .comp
+                .clips
+                .iter()
+                .filter(|(id, _)| !self.open_clips.contains(id))
+                .map(|(id, c)| (*id, c.name.clone()))
+                .collect();
+            if !closed.is_empty() {
+                ui.separator();
+                for (id, name) in closed {
+                    if ui.menu_item(format!("{name}##reopen{}", id.0)) {
+                        self.select_clip(id);
+                    }
+                }
+            }
+        });
+    }
+
+    fn fragment_context_menu(&mut self, ui: &Ui, id: ClipId) {
+        ui.popup(format!("fragctx{}", id.0), || {
+            ui.set_next_item_width(160.0);
+            let _ = ui.input_text(format!("##ren{}", id.0), &mut self.rename_buf).build();
+            if ui.is_item_deactivated_after_edit() {
+                let name = self.rename_buf.trim().to_string();
+                if !name.is_empty() {
+                    self.history.execute(&mut self.comp, Box::new(RenameClip { id, name }));
+                }
+            }
+            ui.separator();
+            if ui.menu_item("Duplicate") {
+                self.duplicate_clip(id);
+            }
+            if ui.menu_item("Place in arranger") {
+                self.arr_add_placement(id);
+            }
+            if ui.menu_item("Delete") {
+                self.delete_clip(id);
+            }
+        });
+    }
+
+    /// Deep-copy a clip (fresh part/voice/note ids) and select the copy.
+    fn duplicate_clip(&mut self, src: ClipId) {
+        let Some(orig) = self.comp.clips.get(&src) else { return };
+        let mut clip = orig.clone();
+        clip.name = format!("{} copy", orig.name);
+        let mut part_map: std::collections::HashMap<PartId, PartId> = Default::default();
+        let mut parts = IndexMap::new();
+        for (old_pid, mut part) in std::mem::take(&mut clip.parts) {
+            let pid: PartId = self.comp.ids.fresh();
+            part_map.insert(old_pid, pid);
+            let mut voices = IndexMap::new();
+            for (_, mut voice) in std::mem::take(&mut part.staff.voices) {
+                for el in &mut voice.elements {
+                    if let Element::Note(n) = el {
+                        n.id = self.comp.ids.fresh();
+                    }
+                }
+                let vid: VoiceId = self.comp.ids.fresh();
+                voices.insert(vid, voice);
+            }
+            part.staff.voices = voices;
+            parts.insert(pid, part);
+        }
+        clip.parts = parts;
+        clip.default_binding.retain(|b| part_map.contains_key(&b.part));
+        for b in &mut clip.default_binding {
+            b.part = part_map[&b.part];
+        }
+        let id: ClipId = self.comp.ids.fresh();
+        let at = self.comp.clips.len();
+        self.history.execute(&mut self.comp, Box::new(AddClip { id, at, value: clip }));
+        self.select_clip(id);
+    }
+
+    // ---- gutter + notation body ----
+
+    pub(super) fn editor_body(&mut self, ui: &Ui) {
+        let avail = ui.content_region_avail();
+        let footer = 2.0 * ui.text_line_height_with_spacing() + 8.0;
+        let h = (avail[1] - footer).max(60.0);
+        let start = ui.cursor_pos();
+
+        // Notation first so its scroll offset can drive the gutter this frame.
+        let mut scroll_y = 0.0;
+        ui.set_cursor_pos([start[0] + GUTTER_W, start[1]]);
+        ui.child_window("notation").size([0.0, h]).horizontal_scrollbar(true).build(|| {
+            self.canvas(ui);
+            scroll_y = ui.scroll_y();
+        });
+
+        ui.set_cursor_pos(start);
+        ui.child_window("gutter").size([GUTTER_W, h]).scroll_bar(false).scrollable(false).build(
+            || {
+                ui.set_scroll_y(scroll_y);
+                self.gutter_contents(ui);
+            },
+        );
+    }
+
+    fn gutter_contents(&mut self, ui: &Ui) {
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return };
+        let clip_name = clip.name.clone();
+        let parts: Vec<(PartId, String)> =
+            clip.parts.iter().map(|(id, p)| (*id, p.name.clone())).collect();
+
+        // Header (in the canvas' top padding): drag grip to place the whole
+        // fragment on the arranger, like dragging from the old Clips list.
+        ui.set_cursor_pos([4.0, 4.0]);
+        ui.small_button(format!("{}##grip", fa::ICON_BARS));
+        if let Some(_src) = ui.drag_drop_source_config("CLIP").begin_payload(self.clip.0) {
+            ui.text(format!("place {clip_name}"));
+        } else if ui.is_item_hovered() {
+            ui.tooltip_text("drag onto the arranger");
+        }
+        ui.same_line();
+        ui.text(&clip_name);
+
+        let row_h = (STAFF_HEIGHT + STAFF_GAP) * self.space;
+        for (i, (pid, pname)) in parts.iter().enumerate() {
+            self.part_gutter_block(ui, i, *pid, pname, row_h);
+        }
+
+        // Match the canvas' content height exactly so set_scroll_y can track
+        // the notation child over its entire scroll range.
+        let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;
+        ui.set_cursor_pos([0.0, height_spaces * self.space + CANVAS_PAD_Y - 1.0]);
+        ui.dummy([1.0, 1.0]);
+    }
+
+    /// One gutter row: aligned with the part's staff, showing the track the
+    /// part plays through with compact mute/solo/gain controls.
+    fn part_gutter_block(&mut self, ui: &Ui, i: usize, pid: PartId, pname: &str, row_h: f32) {
+        let top = CANVAS_PAD_Y + i as f32 * row_h;
+        let pad = 6.0;
+
+        // Row-wide hit area behind the widgets: click activates the part,
+        // right-click opens the row menu.
+        ui.set_cursor_pos([0.0, top]);
+        ui.invisible_button(format!("gutterrow{}", pid.0), [GUTTER_W - 2.0, row_h - 4.0]);
+        let clicked = ui.is_item_clicked();
+        let right_clicked = ui.is_item_clicked_with_button(imgui::MouseButton::Right);
+        if clicked || right_clicked {
+            self.active_part = pid;
+            self.active_voice = 0;
+        }
+        if right_clicked {
+            ui.open_popup(format!("gutterctx{}", pid.0));
+        }
+        let (rmin, rmax) = (ui.item_rect_min(), ui.item_rect_max());
+        let dl = ui.get_window_draw_list();
+        let bg = if self.active_part == pid {
+            [0.32, 0.44, 0.62, 0.28]
+        } else {
+            [0.55, 0.55, 0.60, 0.07]
+        };
+        dl.add_rect(rmin, rmax, bg).filled(true).rounding(3.0).build();
+
+        let line = ui.frame_height_with_spacing();
+        ui.set_cursor_pos([pad, top + 4.0]);
+        ui.text(pname);
+
+        ui.set_cursor_pos([pad, top + 4.0 + line]);
+        self.part_binding_combo(ui, pid, GUTTER_W - 2.0 * pad);
+
+        if let Some(tid) = self.bound_track(pid) {
+            if let Some(track) = self.comp.tracks.get(&tid).cloned() {
+                ui.set_cursor_pos([pad, top + 4.0 + 2.0 * line]);
+                if selected_button(ui, format!("M##m{}", pid.0), track.state.muted) {
+                    let mut t = track.clone();
+                    t.state.muted = !t.state.muted;
+                    self.exec_set_track(tid, t);
+                }
+                if ui.is_item_hovered() {
+                    ui.tooltip_text("mute");
+                }
+                ui.same_line();
+                if selected_button(ui, format!("S##s{}", pid.0), track.state.soloed) {
+                    let mut t = track.clone();
+                    t.state.soloed = !t.state.soloed;
+                    self.exec_set_track(tid, t);
+                }
+                if ui.is_item_hovered() {
+                    ui.tooltip_text("solo");
+                }
+                ui.same_line();
+                let mut gain = track.state.gain;
+                let x = ui.cursor_pos()[0];
+                ui.set_next_item_width(GUTTER_W - pad - x);
+                ui.slider(format!("##g{}", pid.0), 0.0, 2.0, &mut gain);
+                if ui.is_item_deactivated_after_edit() {
+                    let mut t = track.clone();
+                    t.state.gain = gain;
+                    self.exec_set_track(tid, t);
+                }
+            }
+        }
+
+        self.gutter_row_menu(ui, pid);
+    }
+
+    /// Combo choosing the part's default-bound track — the destination note
+    /// entry, audition, and the fragment transport play through.
+    fn part_binding_combo(&mut self, ui: &Ui, part: PartId, width: f32) {
+        let cur = self.bound_track(part);
+        let label = cur
+            .and_then(|tid| self.comp.tracks.get(&tid))
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "(unbound)".to_string());
+        ui.set_next_item_width(width);
+        if let Some(_cb) = ui.begin_combo(format!("##bind{}", part.0), &label) {
+            let tracks: Vec<(TrackId, String)> =
+                self.comp.tracks.iter().map(|(id, t)| (*id, t.name.clone())).collect();
+            for (tid, tname) in tracks {
+                if ui
+                    .selectable_config(format!("{tname}##bind{}x{}", part.0, tid.0))
+                    .selected(cur == Some(tid))
+                    .build()
+                {
+                    self.history.execute(
+                        &mut self.comp,
+                        Box::new(SetDefaultBind { clip: self.clip, part, track: Some(tid) }),
+                    );
+                    self.recompute();
+                }
+            }
+        }
+    }
+
+    fn gutter_row_menu(&mut self, ui: &Ui, pid: PartId) {
+        ui.popup(format!("gutterctx{}", pid.0), || {
+            ui.menu("Add track", || {
+                if ui.menu_item("New track") {
+                    self.add_part(None);
+                }
+                let tracks: Vec<(TrackId, String)> =
+                    self.comp.tracks.iter().map(|(id, t)| (*id, t.name.clone())).collect();
+                if !tracks.is_empty() {
+                    ui.separator();
+                    for (tid, tname) in tracks {
+                        if ui.menu_item(format!("{tname}##addp{}", tid.0)) {
+                            self.add_part(Some(tid));
+                        }
+                    }
+                }
+            });
+            if ui.menu_item("Delete track") {
+                self.delete_part(pid);
+            }
+            ui.separator();
+            if ui.menu_item("+ bar") {
+                self.grow_clip_by_bar();
+            }
+            if ui.menu_item("- bar") {
+                self.shrink_clip_by_bar();
+            }
+        });
+    }
+
+    // ---- part add/remove ----
+
+    /// Append a part (staff) to the active clip, bound to `track` (or to a
+    /// freshly created track), as one undo step.
+    fn add_part(&mut self, track: Option<TrackId>) {
+        self.history.begin("add part");
+        let track = track.or_else(|| Some(self.add_track_inner()));
+        let id: PartId = self.comp.ids.fresh();
+        let voice: VoiceId = self.comp.ids.fresh();
+        let mut voices = IndexMap::new();
+        voices.insert(voice, Voice::new(0));
+        let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+        let at = self.comp.clips.get(&self.clip).map(|c| c.parts.len()).unwrap_or(0);
+        let value =
+            Part { name: format!("Part {}", at + 1), kind: PartKind::Pitched, voice_count: 1, staff };
+        self.history
+            .execute(&mut self.comp, Box::new(AddPart { clip: self.clip, id, at, value, track }));
+        self.history.commit();
+        self.active_part = id;
+        self.active_voice = 0;
+        self.recompute();
+    }
+
+    /// Remove a part and, transactionally, its bindings in every placement of
+    /// this clip (so the arranger doesn't draw ghost segments).
+    fn delete_part(&mut self, part: PartId) {
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return };
+        if clip.parts.len() <= 1 {
+            self.status = "can't delete the last track of a fragment".into();
+            return;
+        }
+        let placements: Vec<PlacementId> = self
+            .comp
+            .arrangement
+            .placements
+            .iter()
+            .filter(|(_, p)| p.clip == self.clip && p.bindings.iter().any(|b| b.part == part))
+            .map(|(id, _)| *id)
+            .collect();
+        self.history.begin("delete part");
+        for placement in placements {
+            self.history.execute(&mut self.comp, Box::new(RemovePartBinding { placement, part }));
+        }
+        self.history.execute(&mut self.comp, Box::new(RemovePart { clip: self.clip, id: part }));
+        self.history.commit();
+        if self.active_part == part {
+            if let Some(p) = self.comp.clips.get(&self.clip).and_then(|c| c.parts.keys().next().copied())
+            {
+                self.active_part = p;
+                self.active_voice = 0;
+            }
+        }
+        self.selection.clear();
+        self.recompute();
+    }
+
+    /// Extend the active clip by one bar (of the meter at its current end).
+    pub(super) fn grow_clip_by_bar(&mut self) {
+        if let Some(clip) = self.comp.clips.get(&self.clip) {
+            let len = clip.length;
+            let bar = clip.meter_map.measure_len_at(len.0);
+            let length = MusicalDuration(len.0 + bar);
+            self.history.execute(&mut self.comp, Box::new(SetClipLength { id: self.clip, length }));
+            self.recompute();
+        }
+    }
+}

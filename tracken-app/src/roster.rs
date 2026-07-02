@@ -19,7 +19,7 @@ use crate::notation::VoicePalette;
 impl App {
     // ---- shared plumbing ----
 
-    fn exec_set_track(&mut self, id: TrackId, value: Track) {
+    pub(super) fn exec_set_track(&mut self, id: TrackId, value: Track) {
         self.history.execute(&mut self.comp, Box::new(SetTrack { id, value }));
         self.recompute();
     }
@@ -270,6 +270,15 @@ impl App {
 
     fn add_track(&mut self) {
         self.history.begin("add track");
+        let id = self.add_track_inner();
+        self.history.commit();
+        self.sel_track = Some(id);
+        self.recompute();
+    }
+
+    /// Create a default track (and an instrument if the roster is empty) inside
+    /// the caller's open transaction; returns the new track's id.
+    pub(super) fn add_track_inner(&mut self) -> TrackId {
         // a track needs an instrument; create one if the roster is empty
         let inst = match self.comp.instruments.keys().next().copied() {
             Some(i) => i,
@@ -293,9 +302,7 @@ impl App {
         let id: TrackId = self.comp.ids.fresh();
         let at = self.comp.tracks.len();
         self.history.execute(&mut self.comp, Box::new(AddTrack { id, at, value }));
-        self.history.commit();
-        self.sel_track = Some(id);
-        self.recompute();
+        id
     }
 
     fn delete_selected_track(&mut self) {
