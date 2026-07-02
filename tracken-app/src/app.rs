@@ -19,7 +19,7 @@ use tracken_core::command::{
 use tracken_core::layout::{layout_clip, proportional_x, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
-use tracken_engine::Engine;
+use tracken_engine::{soundfont_presets, Engine, PresetInfo};
 
 use crate::notation::{draw_layout, RenderOpts, VoicePalette};
 
@@ -95,6 +95,10 @@ pub struct App {
     space: f32,
     palette: VoicePalette,
     engine: Option<Engine>,
+    /// Fallback .sf2 when the composition names no backend (also File > New's).
+    default_soundfont: PathBuf,
+    /// Presets of the loaded SoundFont, for the instrument editor's picker.
+    presets: Vec<PresetInfo>,
 
     // editor state
     cursor: MusicalTime,
@@ -126,18 +130,13 @@ pub struct App {
 
 impl App {
     pub fn new(leland: imgui::FontId, space: f32, metrics: FontMetrics, soundfont: &Path) -> Self {
-        let comp = build_demo();
+        let comp = minimal_project(soundfont);
         let clip = *comp.clips.keys().next().unwrap();
         let active_part = *comp.clips[&clip].parts.keys().next().unwrap();
         let rename_buf = comp.clips[&clip].name.clone();
         let layout = layout_clip(&comp.clips[&clip], &metrics);
 
-        let (engine, status) = match Engine::new(compile(&comp), soundfont) {
-            Ok(e) => (Some(e), "audio ready".to_string()),
-            Err(e) => (None, format!("audio unavailable: {e}")),
-        };
-
-        App {
+        let mut app = App {
             comp,
             history: History::default(),
             clip,
@@ -146,7 +145,9 @@ impl App {
             leland,
             space,
             palette: VoicePalette::default_palette(),
-            engine,
+            engine: None,
+            default_soundfont: soundfont.to_path_buf(),
+            presets: Vec::new(),
             cursor: MusicalTime::ZERO,
             active_part,
             active_voice: 0,
@@ -168,8 +169,41 @@ impl App {
             chord_onset: None,
             chord_single_note: None,
             chord_any: false,
-            status,
+            status: String::new(),
+        };
+        app.rebuild_engine();
+        app
+    }
+
+    /// The .sf2 the composition's backend names, else the app default.
+    fn soundfont_path(&self) -> PathBuf {
+        self.comp
+            .backends
+            .values()
+            .find_map(|b| match &b.kind {
+                BackendKind::SoundFont { path } => Some(path.clone()),
+            })
+            .unwrap_or_else(|| self.default_soundfont.clone())
+    }
+
+    /// (Re)create the audio engine from the composition's SoundFont and refresh
+    /// the preset list. Called at startup, on file open/new, and when the
+    /// SoundFont changes.
+    fn rebuild_engine(&mut self) {
+        let path = self.soundfont_path();
+        self.engine = None; // release the audio device before reopening it
+        let perf = match self.play_scope {
+            PlayScope::Composition => compile(&self.comp),
+            PlayScope::Fragment => compile_clip(&self.comp, self.clip),
+        };
+        match Engine::new(perf, &path) {
+            Ok(e) => {
+                self.engine = Some(e);
+                self.status = format!("audio ready ({})", path.display());
+            }
+            Err(e) => self.status = format!("audio unavailable: {e}"),
         }
+        self.presets = soundfont_presets(&path).unwrap_or_default();
     }
 
     pub fn frame(&mut self, ui: &imgui::Ui) {
@@ -179,6 +213,11 @@ impl App {
             ui.menu("File", || {
                 if ui.menu_item("New") {
                     self.file_new();
+                }
+                if ui.menu_item("New Demo") {
+                    let sf = self.default_soundfont.clone();
+                    self.load_comp(build_demo(&sf));
+                    self.path = None;
                 }
                 if ui.menu_item("Open...") {
                     self.file_open();
@@ -362,9 +401,9 @@ impl App {
     }
 
     fn file_new(&mut self) {
-        self.load_comp(minimal_project());
+        let sf = self.default_soundfont.clone();
+        self.load_comp(minimal_project(&sf));
         self.path = None;
-        self.status = "new project".into();
     }
 
     fn load_comp(&mut self, comp: Composition) {
@@ -387,7 +426,11 @@ impl App {
                 }
             }
         }
-        self.recompute();
+        if let Some(clip) = self.comp.clips.get(&self.clip) {
+            self.layout = layout_clip(clip, &self.metrics);
+        }
+        // The opened file may name a different SoundFont.
+        self.rebuild_engine();
     }
 
     fn select_clip(&mut self, id: ClipId) {
@@ -1578,10 +1621,14 @@ fn pitch_from_midi(midi: i32) -> Pitch {
 }
 
 /// A fresh, minimal project (one piano track + one empty clip) for File > New.
-fn minimal_project() -> Composition {
+fn minimal_project(soundfont: &Path) -> Composition {
     let mut c = Composition::new();
     c.meta.title = "untitled".into();
-    let backend = BackendId(0);
+    let backend: BackendId = c.ids.fresh();
+    c.backends.insert(
+        backend,
+        Backend { name: "SoundFont".into(), kind: BackendKind::SoundFont { path: soundfont.to_path_buf() } },
+    );
 
     let art: ArticulationId = c.ids.fresh();
     let mut arts = IndexMap::new();
@@ -1619,11 +1666,15 @@ fn mk_note(ids: &mut IdGen, onset: MusicalTime, dur: MusicalDuration, step: Step
 
 /// Demo with two staves: a Single-backed piano part (two voices) and a VPG-backed
 /// chip part (two empty pulse voices) for exercising auto-assign / rejection.
-fn build_demo() -> Composition {
+fn build_demo(soundfont: &Path) -> Composition {
     let mut c = Composition::new();
     c.meta.title = "demo".into();
 
-    let backend = BackendId(0);
+    let backend: BackendId = c.ids.fresh();
+    c.backends.insert(
+        backend,
+        Backend { name: "SoundFont".into(), kind: BackendKind::SoundFont { path: soundfont.to_path_buf() } },
+    );
 
     let mk_inst = |c: &mut Composition, name: &str, program: u8| -> InstrumentId {
         let art: ArticulationId = c.ids.fresh();

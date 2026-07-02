@@ -16,6 +16,32 @@ pub trait Backend: Send {
     fn all_notes_off(&mut self);
 }
 
+/// A preset (bank + program + name) listed from a SoundFont, for UI pickers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetInfo {
+    pub name: String,
+    pub bank: u16,
+    pub program: u8,
+}
+
+/// List the presets a SoundFont file offers (sorted by bank, then program) —
+/// feeds the instrument editor's program picker. Playback parses its own copy.
+pub fn soundfont_presets(path: &Path) -> Result<Vec<PresetInfo>, Box<dyn std::error::Error>> {
+    let mut file = std::fs::File::open(path)?;
+    let sf = rustysynth::SoundFont::new(&mut file)?;
+    let mut out: Vec<PresetInfo> = sf
+        .get_presets()
+        .iter()
+        .map(|p| PresetInfo {
+            name: p.get_name().to_string(),
+            bank: p.get_bank_number().clamp(0, u16::MAX as i32) as u16,
+            program: p.get_patch_number().clamp(0, 127) as u8,
+        })
+        .collect();
+    out.sort_by(|a, b| (a.bank, a.program).cmp(&(b.bank, b.program)));
+    Ok(out)
+}
+
 pub struct SoundFontBackend {
     synth: rustysynth::Synthesizer,
 }

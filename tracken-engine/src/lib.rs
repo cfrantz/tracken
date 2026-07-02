@@ -9,6 +9,6 @@ pub mod backend;
 pub mod engine;
 pub mod player;
 
-pub use backend::{Backend, SoundFontBackend};
+pub use backend::{soundfont_presets, Backend, PresetInfo, SoundFontBackend};
 pub use engine::Engine;
 pub use player::{LiveEvent, Shared};
