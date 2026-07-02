@@ -14,7 +14,7 @@ use imgui::Key;
 use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
-    RenameClip, SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
+    SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
     SetPlacementStart,
 };
 use tracken_core::layout::{layout_clip, measure_starts, proportional_x, Layout};
@@ -132,6 +132,8 @@ pub struct App {
     press_note: Option<NoteId>,
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
+    /// Whether the Arranger window was focused last frame (Delete-key routing).
+    arr_focused: bool,
     sel_track: Option<TrackId>,
     sel_inst: Option<InstrumentId>,
     rename_buf: String,
@@ -183,6 +185,7 @@ impl App {
             press_note: None,
             arr_selection: None,
             arr_drag: None,
+            arr_focused: false,
             sel_track: None, // load_comp/rebuild below default these
             sel_inst: None,
             rename_buf,
@@ -281,6 +284,9 @@ impl App {
 
         ui.window("Arranger")
             .build(|| {
+                self.arr_focused = ui.is_window_focused_with_flags(
+                    imgui::WindowFocusedFlags::ROOT_AND_CHILD_WINDOWS,
+                );
                 // Composition transport: play the whole arrangement.
                 match transport_cluster(ui, "comp", "composition") {
                     TransportAction::Play => self.play_composition(),
@@ -296,49 +302,12 @@ impl App {
                         if active { fa::ICON_PLAY } else { fa::ICON_STOP }
                     ));
                 }
-                ui.separator();
-                if ui.button("Add clip") {
-                    self.arr_add_placement(self.clip);
-                }
                 ui.same_line();
-                if ui.button("Delete##arr") {
-                    self.arr_delete_selected();
-                }
-                if let Some(pid) = self.arr_selection {
-                    let t = self
-                        .comp
-                        .arrangement
-                        .placements
-                        .get(&pid)
-                        .and_then(|p| p.bindings.first())
-                        .map(|b| b.transpose)
-                        .unwrap_or(0);
-                    ui.same_line();
-                    ui.text(format!("  transpose {t:+}"));
-                    ui.same_line();
-                    if ui.button("-12##t") {
-                        self.arr_transpose(-12);
-                    }
-                    ui.same_line();
-                    if ui.button("-##t") {
-                        self.arr_transpose(-1);
-                    }
-                    ui.same_line();
-                    if ui.button("+##t") {
-                        self.arr_transpose(1);
-                    }
-                    ui.same_line();
-                    if ui.button("+12##t") {
-                        self.arr_transpose(12);
-                    }
-                }
-                ui.same_line();
-                ui.text_disabled("drag: x=time, y=remap track");
+                ui.text_disabled("drag: x=time, y=remap track  |  right-click: transpose/delete");
                 ui.separator();
                 self.arranger_canvas(ui);
             });
 
-        self.clips_panel(ui);
         self.tracks_panel(ui);
         self.instruments_panel(ui);
     }
@@ -365,65 +334,13 @@ impl App {
                     | imgui::WindowFlags::NO_DOCKING,
             )
             .build(|| {
-                let ds = ui.new_id_str("TrackenDockSpace");
+                // "2" retired the pre-Clips-removal layout: the changed id
+                // rebuilds the default layout once for inis from older builds.
+                let ds = ui.new_id_str("TrackenDockSpace2");
                 if !Dock.dock_builder_has_node(ds) {
                     build_default_layout(ds, size);
                 }
                 Dock.dock_space(ds, [0.0, 0.0], DockNodeFlags::PASS_THRU_CENTRAL_NODE);
-            });
-    }
-
-    fn clips_panel(&mut self, ui: &imgui::Ui) {
-        ui.window("Clips").build(|| {
-                if ui.button("New") {
-                    self.new_clip();
-                }
-                ui.same_line();
-                if ui.button("Place") {
-                    self.arr_add_placement(self.clip);
-                }
-                ui.same_line();
-                if ui.button("Delete##clip") {
-                    self.delete_clip(self.clip);
-                }
-                ui.separator();
-                // rename the active clip (commits on focus-loss / Enter)
-                ui.text("Name:");
-                ui.set_next_item_width(-1.0);
-                let _ = ui.input_text("##cliprename", &mut self.rename_buf).build();
-                if ui.is_item_deactivated_after_edit() {
-                    let name = self.rename_buf.trim().to_string();
-                    if !name.is_empty() {
-                        self.history.execute(&mut self.comp, Box::new(RenameClip { id: self.clip, name }));
-                    }
-                }
-                // explicit length (auto-grows on entry; trailing bars trimmable)
-                if let Some(clip) = self.comp.clips.get(&self.clip) {
-                    let len = clip.length;
-                    ui.text(format!("Length: {:.1}q", len.as_quarters_f64()));
-                    ui.same_line();
-                    if ui.small_button("+bar") {
-                        self.grow_clip_by_bar();
-                    }
-                    ui.same_line();
-                    if ui.small_button("-bar") {
-                        self.shrink_clip_by_bar();
-                    }
-                }
-                ui.separator();
-
-                let clips: Vec<(ClipId, String)> =
-                    self.comp.clips.iter().map(|(id, c)| (*id, c.name.clone())).collect();
-                for (id, name) in clips {
-                    let mark = if self.clip == id { ">" } else { " " };
-                    if ui.selectable(format!("{mark} {name}##{}", id.0)) {
-                        self.select_clip(id);
-                    }
-                    // drag a clip onto an arranger lane to place it
-                    if let Some(_src) = ui.drag_drop_source_config("CLIP").begin_payload(id.0) {
-                        ui.text(format!("place {name}"));
-                    }
-                }
             });
     }
 
@@ -1042,7 +959,13 @@ impl App {
             self.navigate(true);
         }
         if ui.is_key_pressed_no_repeat(Key::Backspace) || ui.is_key_pressed_no_repeat(Key::Delete) {
-            self.delete_selected();
+            // Delete acts on the arranger selection when the arranger has
+            // focus, else on the notation selection.
+            if self.arr_focused {
+                self.arr_delete_selected();
+            } else {
+                self.delete_selected();
+            }
         }
         if ui.is_key_pressed_no_repeat(Key::T) {
             self.toggle_tie();
@@ -1718,6 +1641,36 @@ impl App {
                 }
             }
         }
+
+        // Right-click a placement: select it and open transpose/delete menu.
+        if ui.is_item_clicked_with_button(imgui::MouseButton::Right) {
+            if let Some((pid, _)) = self.arr_hit(mp, gx, top, &tracks) {
+                self.arr_selection = Some(pid);
+                ui.open_popup("arrctx");
+            }
+        }
+        ui.popup("arrctx", || {
+            let Some(pid) = self.arr_selection else { return };
+            let t = self
+                .comp
+                .arrangement
+                .placements
+                .get(&pid)
+                .and_then(|p| p.bindings.first())
+                .map(|b| b.transpose)
+                .unwrap_or(0);
+            ui.text(format!("transpose {t:+}"));
+            for (label, delta) in [("-12", -12), ("-1", -1), ("+1", 1), ("+12", 12)] {
+                ui.same_line();
+                if ui.small_button(format!("{label}##t")) {
+                    self.arr_transpose(delta);
+                }
+            }
+            ui.separator();
+            if ui.menu_item("Delete placement") {
+                self.arr_delete_selected();
+            }
+        });
     }
 
     fn arr_hit(&self, mp: [f32; 2], gx: f32, top: f32, tracks: &[TrackId]) -> Option<(PlacementId, PartId)> {
@@ -1822,7 +1775,6 @@ fn build_default_layout(ds: imgui::Id, size: [f32; 2]) {
     Dock.dock_builder_dock_window("Arranger", bottom);
     Dock.dock_builder_dock_window("Tracks", right);
     Dock.dock_builder_dock_window("Instruments", right);
-    Dock.dock_builder_dock_window("Clips", right);
     Dock.dock_builder_finish(ds);
 }
 
