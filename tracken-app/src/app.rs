@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
     SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
-    SetPlacementStart,
+    SetPlacementStart, SetClef, SetKey, SetMeterMap, AddStaffEvent, RemoveStaffEvent,
 };
 use tracken_core::layout::{layout_clip, measure_starts, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
@@ -25,6 +25,43 @@ use tracken_engine::{soundfont_presets, Engine, PresetInfo};
 use crate::docking::{Dock, DockNodeFlags};
 use crate::font_awesome_5 as fa;
 use crate::notation::{draw_layout, RenderOpts, VoicePalette};
+
+/// Major-key tonic name for a signature of `fifths` (−7..=7).
+fn key_name(fifths: i8) -> &'static str {
+    match fifths {
+        -7 => "Cb",
+        -6 => "Gb",
+        -5 => "Db",
+        -4 => "Ab",
+        -3 => "Eb",
+        -2 => "Bb",
+        -1 => "F",
+        0 => "C",
+        1 => "G",
+        2 => "D",
+        3 => "A",
+        4 => "E",
+        5 => "B",
+        6 => "F#",
+        7 => "C#",
+        _ => "?",
+    }
+}
+
+/// Key-picker entries: label + fifths, all 15 signatures flat-to-sharp.
+fn key_choices() -> impl Iterator<Item = (String, i8)> {
+    (-7i8..=7).map(|fifths| {
+        let label = match fifths.signum() {
+            -1 => format!("{} ({}b)", key_name(fifths), -fifths),
+            1 => format!("{} ({}#)", key_name(fifths), fifths),
+            _ => format!("{} (0)", key_name(fifths)),
+        };
+        (label, fifths)
+    })
+}
+
+/// Meter presets offered before "Custom…" in every meter picker.
+const METER_PRESETS: [(u8, u8); 7] = [(4, 4), (3, 4), (2, 4), (2, 2), (6, 8), (9, 8), (12, 8)];
 
 /// Track-roster + instrument-editor panels (child module so it can reach the
 /// private `App` fields).
@@ -146,6 +183,14 @@ pub struct App {
     chord_single_note: Option<NoteId>,
     chord_any: bool,
 
+    // custom-meter popup state; `pending_popup` defers `open_popup` to the
+    // window scope where the popup is declared (imgui popup ids are hashed
+    // against the current window's id stack, so opening from inside a nested
+    // menu would never match).
+    custom_meter_num: i32,
+    custom_meter_den: i32,
+    pending_popup: Option<String>,
+
     status: String,
 }
 
@@ -195,6 +240,9 @@ impl App {
             chord_onset: None,
             chord_single_note: None,
             chord_any: false,
+            custom_meter_num: 4,
+            custom_meter_den: 4,
+            pending_popup: None,
             status: String::new(),
         };
         app.sel_track = app.comp.tracks.keys().next().copied();
@@ -632,6 +680,60 @@ impl App {
         self.articulation_selector(ui);
         ui.same_line();
         ui.checkbox("Rests", &mut self.show_rests);
+
+        let key_str = format!("{} maj", key_name(self.key_at(self.active_part, self.cursor).fifths));
+        let (num, den) = self.comp.clips.get(&self.clip)
+            .map(|c| c.meter_map.meter_at(self.cursor.0))
+            .unwrap_or((4, 4));
+
+        ui.same_line();
+        ui.text(" Key:");
+        ui.same_line();
+        if ui.button(format!("{key_str}##tbkey")) {
+            ui.open_popup("tb_key_popup");
+        }
+
+        ui.same_line();
+        ui.text(" Meter:");
+        ui.same_line();
+        if ui.button(format!("{num}/{den}##tbmeter")) {
+            ui.open_popup("tb_meter_popup");
+        }
+
+        ui.popup("tb_key_popup", || {
+            let is_percussion = self
+                .comp
+                .clips
+                .get(&self.clip)
+                .and_then(|c| c.parts.get(&self.active_part))
+                .map_or(true, |p| p.staff.clef == Clef::Percussion);
+            if is_percussion {
+                ui.text("Key signature disabled on percussion staff");
+                return;
+            }
+            let bar = self.cursor_bar();
+            for (label, fifths) in key_choices() {
+                if ui.menu_item(label) {
+                    self.set_key_at(self.active_part, bar, KeySignature { fifths });
+                    ui.close_current_popup();
+                }
+            }
+        });
+
+        ui.popup("tb_meter_popup", || {
+            let bar = self.cursor_bar();
+            for (n, d) in METER_PRESETS {
+                if ui.menu_item(format!("{n}/{d}")) {
+                    self.set_meter_at(self.clip, bar, n, d);
+                    ui.close_current_popup();
+                }
+            }
+            if ui.menu_item("Custom...") {
+                self.pending_popup = Some("custom_meter_tb".into());
+            }
+        });
+        self.custom_meter_popup(ui, "custom_meter_tb", self.clip, self.cursor_bar());
+
         ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
     }
@@ -1094,6 +1196,122 @@ impl App {
         let length = MusicalDuration(last.0);
         self.history.execute(&mut self.comp, Box::new(SetClipLength { id: self.clip, length }));
         self.recompute();
+    }
+
+    pub(super) fn key_at(&self, part_id: PartId, onset: MusicalTime) -> KeySignature {
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return KeySignature::default() };
+        let Some(part) = clip.parts.get(&part_id) else { return KeySignature::default() };
+        if part.staff.clef == Clef::Percussion {
+            return KeySignature::default();
+        }
+        let mut key = part.staff.default_key;
+        let mut snapped_events = Vec::new();
+        for ev in &part.staff.events {
+            if let StaffEventKind::KeyChange(k) = &ev.kind {
+                let b = clip.meter_map.bar_ceil(ev.onset);
+                snapped_events.push((b, *k));
+            }
+        }
+        snapped_events.sort_by_key(|(t, _)| t.0);
+        for (t, k) in snapped_events {
+            if t.0 <= onset.0 {
+                key = k;
+            } else {
+                break;
+            }
+        }
+        key
+    }
+
+    /// Start of the measure containing the edit cursor.
+    pub(super) fn cursor_bar(&self) -> MusicalTime {
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return MusicalTime::ZERO };
+        measure_starts(&clip.meter_map, clip.length)
+            .into_iter()
+            .take_while(|s| s.0 <= self.cursor.0)
+            .last()
+            .unwrap_or(MusicalTime::ZERO)
+    }
+
+    /// Set `clip`'s meter to `num`/`den` from `bar` on (updating the point at
+    /// `bar` if one exists), as one undo step.
+    pub(super) fn set_meter_at(&mut self, clip: ClipId, bar: MusicalTime, num: u8, den: u8) {
+        let Some(c) = self.comp.clips.get(&clip) else { return };
+        let mut map = c.meter_map.clone();
+        if let Some(pt) = map.points.iter_mut().find(|p| p.pos == bar) {
+            pt.numerator = num;
+            pt.denominator = den;
+        } else {
+            map.points.push(MeterPoint { pos: bar, numerator: num, denominator: den });
+            map.points.sort_by_key(|p| p.pos.0);
+        }
+        self.history.execute(&mut self.comp, Box::new(SetMeterMap { clip, value: map }));
+        self.recompute();
+    }
+
+    /// Set the clef in effect from `bar` on: bar 0 edits the staff's base clef,
+    /// otherwise a clef-change event is inserted (replacing any already there).
+    pub(super) fn set_clef_at(&mut self, part: PartId, bar: MusicalTime, clef: Clef) {
+        if bar == MusicalTime::ZERO {
+            self.history
+                .execute(&mut self.comp, Box::new(SetClef { clip: self.clip, part, value: clef }));
+        } else {
+            self.insert_staff_event(part, bar, StaffEventKind::ClefChange(clef));
+        }
+        self.recompute();
+    }
+
+    /// Set the key in effect from `bar` on: bar 0 edits the staff's base key,
+    /// otherwise a key-change event is inserted (replacing any already there).
+    pub(super) fn set_key_at(&mut self, part: PartId, bar: MusicalTime, key: KeySignature) {
+        if bar == MusicalTime::ZERO {
+            self.history
+                .execute(&mut self.comp, Box::new(SetKey { clip: self.clip, part, value: key }));
+        } else {
+            self.insert_staff_event(part, bar, StaffEventKind::KeyChange(key));
+        }
+        self.recompute();
+    }
+
+    /// Insert `kind` at `bar` in onset order, removing any same-kind event
+    /// already at that bar, as one undo step.
+    fn insert_staff_event(&mut self, part: PartId, bar: MusicalTime, kind: StaffEventKind) {
+        self.history.begin("staff event");
+        let clip = self.clip;
+        let existing = self.comp.clips[&clip].parts[&part].staff.events.iter().position(|x| {
+            x.onset == bar && std::mem::discriminant(&x.kind) == std::mem::discriminant(&kind)
+        });
+        if let Some(at) = existing {
+            self.history.execute(&mut self.comp, Box::new(RemoveStaffEvent { clip, part, at }));
+        }
+        // Insertion index keeps `events` sorted by onset (after any same-kind
+        // event at earlier bars and anything else already at this bar).
+        let at = self.comp.clips[&clip].parts[&part].staff.events.iter()
+            .take_while(|x| x.onset <= bar)
+            .count();
+        let value = StaffEvent { onset: bar, kind };
+        self.history.execute(&mut self.comp, Box::new(AddStaffEvent { clip, part, at, value }));
+        self.history.commit();
+    }
+
+    /// The shared "Custom…" meter popup; opened via `pending_popup` so the
+    /// `open_popup` happens in this window scope (see the field comment).
+    pub(super) fn custom_meter_popup(&mut self, ui: &imgui::Ui, popup_id: &str, clip: ClipId, bar: MusicalTime) {
+        if self.pending_popup.as_deref() == Some(popup_id) {
+            self.pending_popup = None;
+            ui.open_popup(popup_id);
+        }
+        ui.popup(popup_id, || {
+            ui.text("Custom meter:");
+            ui.input_int("Numerator", &mut self.custom_meter_num).build();
+            ui.input_int("Denominator", &mut self.custom_meter_den).build();
+            if ui.button("Set") {
+                let num = self.custom_meter_num.clamp(1, 32) as u8;
+                let den = self.custom_meter_den.clamp(1, 32) as u8;
+                self.set_meter_at(clip, bar, num, den);
+                ui.close_current_popup();
+            }
+        });
     }
 
     fn pitch_for(&self, semitone: i32) -> Pitch {

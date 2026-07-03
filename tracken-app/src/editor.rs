@@ -6,12 +6,21 @@ use imgui::Ui;
 use indexmap::IndexMap;
 use tracken_core::command::{
     AddClip, AddPart, RemovePart, RemovePartBinding, RenameClip, SetClipLength, SetDefaultBind,
+    SetMeterMap, RemoveStaffEvent,
 };
-use tracken_core::layout::{STAFF_GAP, STAFF_HEIGHT};
+use tracken_core::layout::{STAFF_GAP, STAFF_HEIGHT, measure_starts};
 use tracken_core::*;
 
-use super::{selected_button, App};
+use super::{key_choices, key_name, selected_button, App, METER_PRESETS};
 use crate::font_awesome_5 as fa;
+
+const CLEFS: [(&str, Clef); 5] = [
+    ("Treble", Clef::Treble),
+    ("Bass", Clef::Bass),
+    ("Alto", Clef::Alto),
+    ("Tenor", Clef::Tenor),
+    ("Percussion", Clef::Percussion),
+];
 
 /// Width of the track-control gutter left of the notation canvas.
 const GUTTER_W: f32 = 180.0;
@@ -108,10 +117,21 @@ impl App {
             if ui.menu_item("Place in arranger") {
                 self.arr_add_placement(id);
             }
+            ui.menu("Meter", || {
+                for (num, den) in METER_PRESETS {
+                    if ui.menu_item(format!("{num}/{den}")) {
+                        self.set_meter_at(id, MusicalTime::ZERO, num, den);
+                    }
+                }
+                if ui.menu_item("Custom...") {
+                    self.pending_popup = Some(format!("custom_meter_frag_{}", id.0));
+                }
+            });
             if ui.menu_item("Delete") {
                 self.delete_clip(id);
             }
         });
+        self.custom_meter_popup(ui, &format!("custom_meter_frag_{}", id.0), id, MusicalTime::ZERO);
     }
 
     /// Deep-copy a clip (fresh part/voice/note ids) and select the copy.
@@ -303,6 +323,46 @@ impl App {
     }
 
     fn gutter_row_menu(&mut self, ui: &Ui, pid: PartId) {
+        // Snapshot the cursor-bar situation for the menu below: which bar the
+        // cursor sits in and any clef/key/meter change already at that bar
+        // (event index + display label).
+        let (is_percussion, cursor_bar, bar_idx, clef_change, key_change, meter_change) = {
+            let Some(clip) = self.comp.clips.get(&self.clip) else { return };
+            let Some(part) = clip.parts.get(&pid) else { return };
+            let staff = &part.staff;
+
+            let cursor_bar = self.cursor_bar();
+            let starts = measure_starts(&clip.meter_map, clip.length);
+            let bar_idx = starts.iter().position(|&s| s == cursor_bar).unwrap_or(0);
+
+            let mut clef_change = None;
+            let mut key_change = None;
+            for (idx, ev) in staff.events.iter().enumerate() {
+                if ev.onset != cursor_bar {
+                    continue;
+                }
+                match &ev.kind {
+                    StaffEventKind::ClefChange(c) => clef_change = Some((idx, format!("{c:?}"))),
+                    StaffEventKind::KeyChange(k) => {
+                        key_change = Some((idx, key_name(k.fifths).to_string()))
+                    }
+                    _ => {}
+                }
+            }
+
+            let meter_change = if cursor_bar > MusicalTime::ZERO {
+                clip.meter_map
+                    .points
+                    .iter()
+                    .find(|p| p.pos == cursor_bar)
+                    .map(|pt| format!("{}/{}", pt.numerator, pt.denominator))
+            } else {
+                None
+            };
+
+            (staff.clef == Clef::Percussion, cursor_bar, bar_idx, clef_change, key_change, meter_change)
+        };
+
         ui.popup(format!("gutterctx{}", pid.0), || {
             ui.menu("Add track", || {
                 if ui.menu_item("New track") {
@@ -329,7 +389,92 @@ impl App {
             if ui.menu_item("- bar") {
                 self.shrink_clip_by_bar();
             }
+            ui.separator();
+
+            // Base clef/key for the whole staff.
+            ui.menu("Clef", || {
+                for (label, clef) in CLEFS {
+                    if ui.menu_item(label) {
+                        self.set_clef_at(pid, MusicalTime::ZERO, clef);
+                    }
+                }
+            });
+            if !is_percussion {
+                ui.menu("Key", || {
+                    for (label, fifths) in key_choices() {
+                        if ui.menu_item(label) {
+                            self.set_key_at(pid, MusicalTime::ZERO, KeySignature { fifths });
+                        }
+                    }
+                });
+            }
+
+            // Mid-staff changes at the cursor's bar (bar 0 edits the base value).
+            ui.menu(format!("Insert at bar {}##insbar", bar_idx + 1), || {
+                ui.menu("Clef change", || {
+                    for (label, clef) in CLEFS {
+                        if ui.menu_item(label) {
+                            self.set_clef_at(pid, cursor_bar, clef);
+                        }
+                    }
+                });
+                if !is_percussion {
+                    ui.menu("Key change", || {
+                        for (label, fifths) in key_choices() {
+                            if ui.menu_item(label) {
+                                self.set_key_at(pid, cursor_bar, KeySignature { fifths });
+                            }
+                        }
+                    });
+                }
+                ui.menu("Meter change", || {
+                    for (num, den) in METER_PRESETS {
+                        if ui.menu_item(format!("{num}/{den}")) {
+                            self.set_meter_at(self.clip, cursor_bar, num, den);
+                        }
+                    }
+                    if ui.menu_item("Custom...") {
+                        self.pending_popup = Some(format!("custom_meter_gutter_{}", pid.0));
+                    }
+                });
+            });
+
+            if clef_change.is_some() || key_change.is_some() || meter_change.is_some() {
+                ui.menu("Remove change at cursor bar", || {
+                    if let Some((idx, name)) = &clef_change {
+                        if ui.menu_item(format!("Clef change ({name})")) {
+                            self.history.execute(
+                                &mut self.comp,
+                                Box::new(RemoveStaffEvent { clip: self.clip, part: pid, at: *idx }),
+                            );
+                            self.recompute();
+                        }
+                    }
+                    if let Some((idx, name)) = &key_change {
+                        if ui.menu_item(format!("Key change ({name})")) {
+                            self.history.execute(
+                                &mut self.comp,
+                                Box::new(RemoveStaffEvent { clip: self.clip, part: pid, at: *idx }),
+                            );
+                            self.recompute();
+                        }
+                    }
+                    if let Some(label) = &meter_change {
+                        if ui.menu_item(format!("Meter change ({label})")) {
+                            let mut map = self.comp.clips[&self.clip].meter_map.clone();
+                            map.points.retain(|p| p.pos != cursor_bar);
+                            self.history.execute(
+                                &mut self.comp,
+                                Box::new(SetMeterMap { clip: self.clip, value: map }),
+                            );
+                            self.recompute();
+                        }
+                    }
+                });
+            }
         });
+
+        self.custom_meter_popup(ui, &format!("custom_meter_gutter_{}", pid.0), self.clip, cursor_bar);
     }
 
     // ---- part add/remove ----
