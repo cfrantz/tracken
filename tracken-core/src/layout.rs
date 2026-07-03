@@ -41,6 +41,7 @@ const BEAM_GAP: f32 = 0.75; // center-to-center spacing between stacked beams
 const BEAMLET: f32 = 1.0; // partial-beam stub length
 const TS_X: f32 = 3.3; // x of the initial time signature (clear of the clef, ~2.56 wide)
 const TS_DIGIT_W: f32 = 1.7; // time-signature digit advance
+const TS_TRAIL: f32 = NOTES_START - TS_X - TS_DIGIT_W; // pad between the initial TS and the notes
 const KEY_SIG_X: f32 = 3.3; // x where the key signature starts (right after the clef)
 const KEY_ACC_W: f32 = 1.0; // key-signature accidental advance
 const KEY_SIG_PAD: f32 = 0.5; // trailing pad after the last key accidental
@@ -317,6 +318,13 @@ fn ts_width(num: u8, den: u8) -> f32 {
     ts_digits(num).len().max(ts_digits(den).len()) as f32 * TS_DIGIT_W
 }
 
+/// Extra gutter width when the initial time signature is wider than the one
+/// digit column NOTES_START budgets for (e.g. 12/8).
+fn initial_ts_extra(meter: &MeterMap) -> f32 {
+    let (num, den) = meter_at(meter, Rational64::from_integer(0));
+    (ts_width(num, den) - TS_DIGIT_W).max(0.0)
+}
+
 /// Extra width to insert at each measure boundary for change furniture:
 /// max across staves of (change-clef + new-key-signature width), plus the
 /// clip-wide time-signature width and padding.
@@ -368,7 +376,7 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
         .map(|p| key_sig_width(p.staff.clef, p.staff.default_key))
         .fold(0.0f32, f32::max);
     let spacing = Spacing {
-        gutter: NOTES_START + key_w,
+        gutter: NOTES_START + key_w + initial_ts_extra(&clip.meter_map),
         inserts: boundary_inserts(clip.parts.values().map(|p| &p.staff), &clip.meter_map, clip.length),
     };
     let mut staves = Vec::new();
@@ -385,7 +393,7 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
 /// convenience; [`layout_clip`] threads its shared spacing instead).
 pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
     let spacing = Spacing {
-        gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key),
+        gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key) + initial_ts_extra(meter),
         inserts: boundary_inserts(std::iter::once(staff), meter, length),
     };
     layout_staff_in(staff, length, meter, m, &spacing)
@@ -404,15 +412,16 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
 
     let (clef_changes, key_changes) = staff_changes(staff, meter);
 
-    // Time signatures: the initial one after the clef + key signature (aligned
-    // across staves at a fixed distance from the gutter); meter changes sit in
-    // their boundary's inserted gap, right-aligned so they line up across staves.
+    // Time signatures: the initial one right-aligned against the note start
+    // (so a wide signature grows left into the room `initial_ts_extra`
+    // reserved, staying aligned across staves); meter changes sit in their
+    // boundary's inserted gap, right-aligned so they line up across staves.
     for pt in &meter.points {
         if pt.pos.0 > length.0 {
             break;
         }
         let x = if pt.pos == MusicalTime::ZERO {
-            sp.gutter - (NOTES_START - TS_X)
+            sp.gutter - TS_TRAIL - ts_width(pt.numerator, pt.denominator)
         } else {
             sp.x(pt.pos) - INSERT_TRAIL - ts_width(pt.numerator, pt.denominator)
         };
@@ -1438,6 +1447,29 @@ mod tests {
         assert!(ts3.x < head.x, "TS before the measure's notes");
         // the note at the boundary is shifted right by the insert width
         assert_eq!(head.x, 6.0 + 4.0 * 6.0 + (INSERT_LEAD + ts_width(3, 4) + INSERT_TRAIL));
+    }
+
+    #[test]
+    fn wide_initial_time_signature_clears_first_note() {
+        use crate::clip::MeterPoint;
+        // 12/8: a two-digit numerator must widen the gutter, not run into the
+        // first note.
+        let meter = MeterMap {
+            points: vec![MeterPoint { pos: MusicalTime::ZERO, numerator: 12, denominator: 8 }],
+        };
+        let n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(6), &meter, &FontMetrics::default());
+
+        let ts_right = sl
+            .glyphs
+            .iter()
+            .filter(|g| matches!(g.glyph, Glyph::TimeSig1 | Glyph::TimeSig2 | Glyph::TimeSig8))
+            .map(|g| g.x + TS_DIGIT_W)
+            .fold(0.0f32, f32::max);
+        let head = sl.glyphs.iter().find(|g| g.glyph == Glyph::NoteheadBlack).unwrap();
+        assert!(ts_right <= head.x, "TS right edge {ts_right} clears the note at {}", head.x);
+        // the gutter grew by exactly the extra digit column
+        assert_eq!(head.x, NOTES_START + ts_width(12, 8) - TS_DIGIT_W);
     }
 
     #[test]
