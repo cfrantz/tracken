@@ -940,6 +940,19 @@ impl App {
                     self.set_dynamic(None);
                 }
             });
+            ui.separator();
+            for (label, marking) in [
+                ("Staccato", Marking::Staccato),
+                ("Accent", Marking::Accent),
+                ("Tenuto", Marking::Tenuto),
+                ("Marcato", Marking::Marcato),
+                ("Fermata", Marking::Fermata),
+            ] {
+                let selected = self.targets_all_have_marking(marking);
+                if ui.menu_item_config(label).selected(selected).build() {
+                    self.toggle_marking(marking);
+                }
+            }
         });
     }
 
@@ -1527,6 +1540,56 @@ impl App {
                 note.markings.retain(|m| !matches!(m, Marking::Dynamic(_)));
                 if let Some(dyn_val) = d {
                     note.markings.push(Marking::Dynamic(dyn_val));
+                }
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Check if all targets have a specific marking.
+    fn targets_all_have_marking(&self, marking: Marking) -> bool {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return false;
+        }
+        for &nid in &targets {
+            if let Some((_, _, _, note)) = self.locate_note(nid) {
+                if !note.markings.contains(&marking) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Toggle a marking on the selected/targeted notes.
+    fn toggle_marking(&mut self, marking: Marking) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let every_target_has_it = self.targets_all_have_marking(marking);
+        let desc = match marking {
+            Marking::Staccato => "toggle staccato",
+            Marking::Accent => "toggle accent",
+            Marking::Tenuto => "toggle tenuto",
+            Marking::Marcato => "toggle marcato",
+            Marking::Fermata => "toggle fermata",
+            _ => "toggle marking",
+        };
+        self.history.begin(desc);
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                if every_target_has_it {
+                    note.markings.retain(|m| *m != marking);
+                } else {
+                    if !note.markings.contains(&marking) {
+                        note.markings.push(marking);
+                    }
                 }
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }

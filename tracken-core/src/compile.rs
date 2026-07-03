@@ -115,10 +115,21 @@ pub fn lower_note(
     dynamic: Option<Dynamic>,
 ) {
     let on = seconds_at(tempo, base + note.onset);
-    let off = seconds_at(tempo, base + note.onset + note.duration);
-    let velocity = (velocity_of(note, dynamic) as f32 * gain).round() as i32;
+    let dur = if note.markings.contains(&Marking::Staccato) {
+        note.duration.0 / 2
+    } else {
+        note.duration.0
+    };
+    let off = seconds_at(tempo, base + note.onset + MusicalDuration(dur));
+    let mut velocity = (velocity_of(note, dynamic) as f32 * gain).round() as i32;
     if velocity < 1 {
         return; // gained down to silence
+    }
+    if note.markings.contains(&Marking::Accent) {
+        velocity += 15;
+    }
+    if note.markings.contains(&Marking::Marcato) {
+        velocity += 25;
     }
     let velocity = velocity.min(127) as u8;
     for pitch in note.pitches.iter() {
@@ -597,5 +608,53 @@ mod tests {
         }
         let perf = compile(&c);
         assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 40 });
+    }
+
+    #[test]
+    fn staccato_halves_the_sounded_duration() {
+        let mut c = one_note_comp();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        for v in part.staff.voices.values_mut() {
+            for e in &mut v.elements {
+                if let Element::Note(n) = e {
+                    n.markings.push(Marking::Staccato);
+                }
+            }
+        }
+        let perf = compile(&c);
+        // NoteOn at t=0, NoteOff at t=0.25 (which is half of the original 0.5s duration)
+        let note_on = perf.events.iter().find(|e| matches!(e.msg, PerfMsg::NoteOn { .. })).unwrap();
+        let note_off = perf.events.iter().find(|e| matches!(e.msg, PerfMsg::NoteOff { .. })).unwrap();
+        assert_eq!(note_on.time, 0.0);
+        assert_eq!(note_off.time, 0.25);
+    }
+
+    #[test]
+    fn accent_and_marcato_raise_velocity() {
+        let mut c = one_note_comp();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        // Add one note with Accent and one with Marcato to test both
+        let v = part.staff.voices.values_mut().next().unwrap();
+        v.elements = vec![
+            Element::Note({
+                let mut n = Note::single(NoteId(10), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+                n.markings.push(Marking::Accent);
+                n
+            }),
+            Element::Note({
+                let mut n = Note::single(NoteId(11), MusicalTime::quarters(2), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+                n.markings.push(Marking::Marcato);
+                n
+            }),
+        ];
+        let perf = compile(&c);
+        let velocities: Vec<u8> = perf.events.iter().filter_map(|e| match e.msg {
+            PerfMsg::NoteOn { velocity, .. } => Some(velocity),
+            _ => None,
+        }).collect();
+        // Default mf dynamic is 80.
+        // Accent note: 80 + 15 = 95.
+        // Marcato note: 80 + 25 = 105.
+        assert_eq!(velocities, vec![95, 105]);
     }
 }

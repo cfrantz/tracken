@@ -60,11 +60,22 @@ pub enum Glyph {
     DynamicFf,
     DynamicFff,
     DynamicFfff,
+
+    ArticAccentAbove,
+    ArticAccentBelow,
+    ArticStaccatoAbove,
+    ArticStaccatoBelow,
+    ArticTenutoAbove,
+    ArticTenutoBelow,
+    ArticMarcatoAbove,
+    ArticMarcatoBelow,
+    FermataAbove,
+    FermataBelow,
 }
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 45] = [
+    pub const ALL: [Glyph; 55] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -110,6 +121,16 @@ impl Glyph {
         Glyph::DynamicFf,
         Glyph::DynamicFff,
         Glyph::DynamicFfff,
+        Glyph::ArticAccentAbove,
+        Glyph::ArticAccentBelow,
+        Glyph::ArticStaccatoAbove,
+        Glyph::ArticStaccatoBelow,
+        Glyph::ArticTenutoAbove,
+        Glyph::ArticTenutoBelow,
+        Glyph::ArticMarcatoAbove,
+        Glyph::ArticMarcatoBelow,
+        Glyph::FermataAbove,
+        Glyph::FermataBelow,
     ];
 
     /// The time-signature digit glyph for `d` (0-9).
@@ -193,6 +214,16 @@ impl Glyph {
             DynamicFf => '\u{E52F}',
             DynamicFff => '\u{E530}',
             DynamicFfff => '\u{E531}',
+            ArticAccentAbove => '\u{E4A0}',
+            ArticAccentBelow => '\u{E4A1}',
+            ArticStaccatoAbove => '\u{E4A2}',
+            ArticStaccatoBelow => '\u{E4A3}',
+            ArticTenutoAbove => '\u{E4A4}',
+            ArticTenutoBelow => '\u{E4A5}',
+            ArticMarcatoAbove => '\u{E4AC}',
+            ArticMarcatoBelow => '\u{E4AD}',
+            FermataAbove => '\u{E4C0}',
+            FermataBelow => '\u{E4C1}',
         }
     }
 
@@ -245,6 +276,16 @@ impl Glyph {
             DynamicFf => "dynamicFF",
             DynamicFff => "dynamicFFF",
             DynamicFfff => "dynamicFFFF",
+            ArticAccentAbove => "articAccentAbove",
+            ArticAccentBelow => "articAccentBelow",
+            ArticStaccatoAbove => "articStaccatoAbove",
+            ArticStaccatoBelow => "articStaccatoBelow",
+            ArticTenutoAbove => "articTenutoAbove",
+            ArticTenutoBelow => "articTenutoBelow",
+            ArticMarcatoAbove => "articMarcatoAbove",
+            ArticMarcatoBelow => "articMarcatoBelow",
+            FermataAbove => "fermataAbove",
+            FermataBelow => "fermataBelow",
         }
     }
 }

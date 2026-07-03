@@ -168,9 +168,36 @@ pub struct TieArc {
     pub voice: u8,
 }
 
+/// Stacking order for articulation marks: closest to the notehead first,
+/// fermata always outermost.
+fn marking_order(m: &Marking) -> usize {
+    match m {
+        Marking::Staccato => 0,
+        Marking::Tenuto => 1,
+        Marking::Accent => 2,
+        Marking::Marcato => 3,
+        Marking::Fermata => 4,
+        _ => 5,
+    }
+}
+
+/// Internal: a note's articulation marks pending placement — they sit on the
+/// notehead side opposite the stem, so they wait for the stem pass to decide
+/// direction.
+struct ArticCand {
+    voice: u8,
+    onset: Rational64,
+    x: f32,
+    nw: f32,
+    top: f32,    // highest notehead y (smallest)
+    bottom: f32, // lowest notehead y (largest)
+    markings: Vec<Marking>,
+    stemmed: bool,
+}
+
 /// Internal: a dynamic marking pending placement — it goes below the staff
-/// only after stems and beams exist, so it can dodge anything hanging lower
-/// into its column.
+/// only after stems, beams, and articulation marks exist, so it can dodge
+/// anything hanging lower into its column.
 struct DynCand {
     x: f32,
     nw: f32,
@@ -420,6 +447,8 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     let mut hit_rects = Vec::new();
     let mut cands: Vec<StemCand> = Vec::new();
     let mut dyn_cands: Vec<DynCand> = Vec::new();
+    let mut artic_cands: Vec<ArticCand> = Vec::new();
+    let mut stem_dirs: HashMap<(u8, Rational64), bool> = HashMap::new();
 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
     push_key_sig(&mut glyphs, staff.clef, staff.default_key, KEY_SIG_X);
@@ -515,6 +544,24 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         dyn_cands.push(DynCand { x, nw, bottom, voice: v.index, d });
                     }
 
+                    let artic_markings: Vec<Marking> = n.markings.iter().filter(|m| matches!(m,
+                        Marking::Staccato | Marking::Accent | Marking::Tenuto | Marking::Marcato | Marking::Fermata
+                    )).copied().collect();
+                    if !artic_markings.is_empty() {
+                        let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
+                        let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        artic_cands.push(ArticCand {
+                            voice: v.index,
+                            onset: n.onset.0,
+                            x,
+                            nw,
+                            top,
+                            bottom,
+                            markings: artic_markings,
+                            stemmed,
+                        });
+                    }
+
                     if stemmed {
                         let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
                         let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -533,7 +580,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     let mut i = 0;
     while i < cands.len() {
         if cands[i].flags == 0 {
-            emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs);
+            emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs, &mut stem_dirs);
             i += 1;
             continue;
         }
@@ -549,15 +596,87 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
             j += 1;
         }
         if j - i >= 2 {
-            emit_beam_group(&cands[i..j], m, &mut stems, &mut beams);
+            emit_beam_group(&cands[i..j], m, &mut stems, &mut beams, &mut stem_dirs);
         } else {
-            emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs);
+            emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs, &mut stem_dirs);
         }
         i = j;
     }
 
+    // Articulation marks: on the notehead side opposite the stem (fermata
+    // always above the staff), stacked outward in `marking_order`. Below-side
+    // stacks are recorded so the dynamics pass can drop under them.
+    let mut mark_floors: Vec<(f32, f32, f32)> = Vec::new(); // (x0, x1, bottom edge)
+    for c in &artic_cands {
+        let up = if c.stemmed {
+            *stem_dirs.get(&(c.voice, c.onset)).unwrap_or(&((c.top + c.bottom) / 2.0 > 2.0))
+        } else {
+            (c.top + c.bottom) / 2.0 > 2.0
+        };
+
+        let mut above_markings = Vec::new();
+        let mut below_markings = Vec::new();
+        for &m in &c.markings {
+            if matches!(m, Marking::Fermata) {
+                above_markings.push(m);
+            } else if up {
+                below_markings.push(m);
+            } else {
+                above_markings.push(m);
+            }
+        }
+
+        above_markings.sort_by_key(|m| marking_order(m));
+        below_markings.sort_by_key(|m| marking_order(m));
+
+        let mut next_above_y = f32::min(-0.75, c.top - 0.75);
+        for m in &above_markings {
+            let glyph = match m {
+                Marking::Staccato => Glyph::ArticStaccatoAbove,
+                Marking::Tenuto => Glyph::ArticTenutoAbove,
+                Marking::Accent => Glyph::ArticAccentAbove,
+                Marking::Marcato => Glyph::ArticMarcatoAbove,
+                Marking::Fermata => {
+                    next_above_y = next_above_y.min(-1.5);
+                    Glyph::FermataAbove
+                }
+                _ => continue,
+            };
+            glyphs.push(GlyphInstance {
+                glyph,
+                x: c.x + c.nw / 2.0,
+                y: next_above_y,
+                voice: Some(c.voice),
+            });
+            next_above_y -= 0.75;
+        }
+
+        let mut next_below_y = f32::max(4.75, c.bottom + 0.75);
+        for m in &below_markings {
+            let glyph = match m {
+                Marking::Staccato => Glyph::ArticStaccatoBelow,
+                Marking::Tenuto => Glyph::ArticTenutoBelow,
+                Marking::Accent => Glyph::ArticAccentBelow,
+                Marking::Marcato => Glyph::ArticMarcatoBelow,
+                _ => continue,
+            };
+            glyphs.push(GlyphInstance {
+                glyph,
+                x: c.x + c.nw / 2.0,
+                y: next_below_y,
+                voice: Some(c.voice),
+            });
+            next_below_y += 0.75;
+        }
+        if !below_markings.is_empty() {
+            // last baseline + ~1.0 glyph descent = the stack's bottom edge
+            mark_floors.push((c.x, c.x + c.nw, next_below_y - 0.75 + 1.0));
+        }
+    }
+
     // Dynamics: below the staff at the notehead x, dropped further when a
-    // below-staff notehead, a down-stem, or a beam hangs into their band.
+    // below-staff notehead, a down-stem, a beam, or an articulation-mark
+    // stack hangs into their band.
     for c in &dyn_cands {
         let mut floor = c.bottom + 0.5; // the lowest notehead's bottom edge
         for s in stems.iter().filter(|s| s.x >= c.x - 0.2 && s.x <= c.x + c.nw + 0.2) {
@@ -565,6 +684,9 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
         }
         for b in beams.iter().filter(|b| b.x1 >= c.x - 0.2 && b.x0 <= c.x + c.nw + 0.2) {
             floor = floor.max(b.y + 0.4);
+        }
+        for &(_, _, bottom) in mark_floors.iter().filter(|(x0, x1, _)| *x1 >= c.x - 0.2 && *x0 <= c.x + c.nw + 0.2) {
+            floor = floor.max(bottom);
         }
         let y = (floor + DYNAMIC_CLEAR).max(DYNAMIC_Y);
         glyphs.push(GlyphInstance { glyph: Glyph::dynamic(c.d), x: c.x, y, voice: Some(c.voice) });
@@ -776,8 +898,16 @@ fn decompose_segment(start: Rational64, end: Rational64, meter: &MeterMap, out: 
 
 /// A lone stemmed note: pitch-based direction for a single voice, fixed
 /// (v0 up / v1 down) for multi-voice; a beamable note alone keeps its flag.
-fn emit_single(c: &StemCand, voice_count: usize, m: &FontMetrics, stems: &mut Vec<StemLine>, glyphs: &mut Vec<GlyphInstance>) {
+fn emit_single(
+    c: &StemCand,
+    voice_count: usize,
+    m: &FontMetrics,
+    stems: &mut Vec<StemLine>,
+    glyphs: &mut Vec<GlyphInstance>,
+    stem_dirs: &mut HashMap<(u8, Rational64), bool>,
+) {
     let up = if voice_count > 1 { c.voice.is_multiple_of(2) } else { (c.top + c.bottom) / 2.0 > 2.0 };
+    stem_dirs.insert((c.voice, c.onset), up);
     let (sx, y0, y1) = if up {
         (c.x + c.nw - m.stem_thickness, c.bottom, c.top - STEM_LENGTH)
     } else {
@@ -794,7 +924,13 @@ fn emit_single(c: &StemCand, voice_count: usize, m: &FontMetrics, stems: &mut Ve
 /// Each beam level (eighth, sixteenth, ...) spans the maximal consecutive notes
 /// that reach that level; a note isolated at a level gets a partial beamlet
 /// pointing back toward the beat, so mixed runs (8th + 16ths) read correctly.
-fn emit_beam_group(run: &[StemCand], m: &FontMetrics, stems: &mut Vec<StemLine>, beams: &mut Vec<BeamLine>) {
+fn emit_beam_group(
+    run: &[StemCand],
+    m: &FontMetrics,
+    stems: &mut Vec<StemLine>,
+    beams: &mut Vec<BeamLine>,
+    stem_dirs: &mut HashMap<(u8, Rational64), bool>,
+) {
     let avg = run.iter().map(|c| (c.top + c.bottom) / 2.0).sum::<f32>() / run.len() as f32;
     let up = avg > 2.0;
     let beam_y = if up {
@@ -808,6 +944,7 @@ fn emit_beam_group(run: &[StemCand], m: &FontMetrics, stems: &mut Vec<StemLine>,
     // stems + per-note stem x
     let mut sx = Vec::with_capacity(run.len());
     for c in run {
+        stem_dirs.insert((c.voice, c.onset), up);
         let x = if up { c.x + c.nw - m.stem_thickness } else { c.x };
         let (y0, y1) = if up { (c.bottom, beam_y) } else { (c.top, beam_y) };
         stems.push(StemLine { x, y0, y1, voice: c.voice });
@@ -1630,6 +1767,7 @@ mod tests {
             Glyph::RestQuarter, Glyph::Rest8th, Glyph::Flag8thUp, Glyph::AugmentationDot,
             Glyph::GClefChange, Glyph::FClefChange, Glyph::CClefChange,
             Glyph::DynamicP, Glyph::DynamicF, Glyph::DynamicMf,
+            Glyph::ArticAccentAbove, Glyph::ArticStaccatoBelow, Glyph::FermataAbove,
         ] {
             assert!(bboxes.get(g.smufl_name()).is_some(), "Leland missing glyph {}", g.smufl_name());
         }
@@ -1681,5 +1819,64 @@ mod tests {
         assert_eq!(p_glyph.y, 5.5 + DYNAMIC_CLEAR);
         let f_glyph = sl.glyphs.iter().find(|g| g.glyph == Glyph::DynamicF).unwrap();
         assert_eq!(f_glyph.y, 2.0 + STEM_LENGTH + DYNAMIC_CLEAR);
+    }
+
+    #[test]
+    fn articulations_flip_side_with_stem_direction() {
+        use crate::note::Marking;
+
+        // Note 1: C4 (midi 60) -> pitch_y is 5.0. Stem is up. Markings should go Below.
+        let mut note_up = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        note_up.markings.push(Marking::Staccato);
+        note_up.markings.push(Marking::Accent);
+
+        // Note 2: G5 (midi 79) -> pitch_y is 0.5. Stem is down. Markings should go Above.
+        let mut note_down = Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::G, 0, 5));
+        note_down.markings.push(Marking::Staccato);
+        note_down.markings.push(Marking::Accent);
+
+        // Note 3: C4 (midi 60) with Fermata. Regardless of stem direction (up), Fermata is always Above.
+        let mut note_fermata = Note::single(NoteId(3), MusicalTime::quarters(8), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        note_fermata.markings.push(Marking::Fermata);
+
+        let staff = staff_one_voice(Clef::Treble, vec![note_up, note_down, note_fermata]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(12), &MeterMap::default(), &FontMetrics::default());
+
+        // Note 1 markings check: staccato below (first, closest to staff at y=4.75 or bottom+0.75=5.75, so y=5.75)
+        // accent below (next, at y = 5.75 + 0.75 = 6.5)
+        let staccato_below = sl.glyphs.iter().find(|g| g.glyph == Glyph::ArticStaccatoBelow).expect("staccato below");
+        let accent_below = sl.glyphs.iter().find(|g| g.glyph == Glyph::ArticAccentBelow).expect("accent below");
+        assert_eq!(staccato_below.y, 5.75);
+        assert_eq!(accent_below.y, 6.5);
+
+        // Note 2 markings check: staccato above (closest to staff at y=min(-0.75, top-0.75)=min(-0.75, -1.25)=-1.25)
+        // accent above (next, at y = -1.25 - 0.75 = -2.0)
+        let staccato_above = sl.glyphs.iter().find(|g| g.glyph == Glyph::ArticStaccatoAbove).expect("staccato above");
+        let accent_above = sl.glyphs.iter().find(|g| g.glyph == Glyph::ArticAccentAbove).expect("accent above");
+        assert_eq!(staccato_above.y, -1.25);
+        assert_eq!(accent_above.y, -2.0);
+
+        // Note 3 markings check: fermata always above the staff (at y <= -1.5)
+        let fermata_above = sl.glyphs.iter().find(|g| g.glyph == Glyph::FermataAbove).expect("fermata above");
+        // top is 5.0, top - 0.75 = 4.25. min(-1.5, 4.25) = -1.5. So y should be -1.5.
+        assert_eq!(fermata_above.y, -1.5);
+    }
+
+    #[test]
+    fn dynamics_drop_below_articulation_marks() {
+        use crate::note::{Dynamic, Marking};
+        // G4 (y=3, up-stem) puts its accent below at 4.75; the dynamic on the
+        // same note clears the mark stack instead of overlapping it.
+        let mut n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::G, 0, 4));
+        n.markings.push(Marking::Accent);
+        n.markings.push(Marking::Dynamic(Dynamic::P));
+        let staff = staff_one_voice(Clef::Treble, vec![n]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+
+        let accent = sl.glyphs.iter().find(|g| g.glyph == Glyph::ArticAccentBelow).unwrap();
+        let dynamic = sl.glyphs.iter().find(|g| g.glyph == Glyph::DynamicP).unwrap();
+        assert_eq!(accent.y, 4.75);
+        // accent baseline + ~1.0 glyph descent + clearance
+        assert_eq!(dynamic.y, 4.75 + 1.0 + DYNAMIC_CLEAR);
     }
 }
