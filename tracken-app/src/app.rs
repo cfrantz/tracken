@@ -282,6 +282,10 @@ impl App {
             ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
         });
 
+        // The closure below only runs while the Arranger is visible; default to
+        // unfocused so a hidden (dock-tabbed-away) arranger can't keep
+        // capturing the Delete key.
+        self.arr_focused = false;
         ui.window("Arranger")
             .build(|| {
                 self.arr_focused = ui.is_window_focused_with_flags(
