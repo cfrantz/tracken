@@ -834,6 +834,15 @@ impl App {
                 None => Interaction::Marquee { start: rel, cur: rel },
             };
         }
+        if ui.is_item_clicked_with_button(imgui::MouseButton::Right) {
+            if let Some(nid) = self.note_at(rel) {
+                if !self.selection.contains(&nid) {
+                    self.selection = vec![nid];
+                    self.select_note_onset(nid);
+                }
+                ui.open_popup("notectx");
+            }
+        }
         if ui.is_item_active() {
             match &mut self.interaction {
                 Interaction::Marquee { cur, .. } | Interaction::DragNotes { cur, .. } => *cur = rel,
@@ -907,6 +916,31 @@ impl App {
                 Interaction::Idle => {}
             }
         }
+
+        ui.popup("notectx", || {
+            ui.menu("Dynamic", || {
+                for (label, d) in [
+                    ("pppp", Dynamic::Pppp),
+                    ("ppp", Dynamic::Ppp),
+                    ("pp", Dynamic::Pp),
+                    ("p", Dynamic::P),
+                    ("mp", Dynamic::Mp),
+                    ("mf", Dynamic::Mf),
+                    ("f", Dynamic::F),
+                    ("ff", Dynamic::Ff),
+                    ("fff", Dynamic::Fff),
+                    ("ffff", Dynamic::Ffff),
+                ] {
+                    if ui.menu_item(label) {
+                        self.set_dynamic(Some(d));
+                    }
+                }
+                ui.separator();
+                if ui.menu_item("Clear") {
+                    self.set_dynamic(None);
+                }
+            });
+        });
     }
 
     fn draw_overlays(&self, ui: &imgui::Ui, origin: [f32; 2]) {
@@ -1473,6 +1507,26 @@ impl App {
                 let key = self.key_at(part, note.onset);
                 for p in note.pitches.iter_mut() {
                     *p = spell_midi(p.midi() + semitones, key);
+                }
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Set or clear dynamic marking on the selected/targeted notes.
+    fn set_dynamic(&mut self, d: Option<Dynamic>) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.history.begin("set dynamic");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                note.markings.retain(|m| !matches!(m, Marking::Dynamic(_)));
+                if let Some(dyn_val) = d {
+                    note.markings.push(Marking::Dynamic(dyn_val));
                 }
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }

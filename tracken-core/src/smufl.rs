@@ -2,6 +2,8 @@
 //! their standard codepoints and canonical names (used both by the renderer and
 //! to validate font coverage against `Leland.json`).
 
+use crate::note::Dynamic;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Glyph {
     GClef,
@@ -47,11 +49,22 @@ pub enum Glyph {
     TimeSig7,
     TimeSig8,
     TimeSig9,
+
+    DynamicPppp,
+    DynamicPpp,
+    DynamicPp,
+    DynamicP,
+    DynamicMp,
+    DynamicMf,
+    DynamicF,
+    DynamicFf,
+    DynamicFff,
+    DynamicFfff,
 }
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 35] = [
+    pub const ALL: [Glyph; 45] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -87,6 +100,16 @@ impl Glyph {
         Glyph::TimeSig7,
         Glyph::TimeSig8,
         Glyph::TimeSig9,
+        Glyph::DynamicPppp,
+        Glyph::DynamicPpp,
+        Glyph::DynamicPp,
+        Glyph::DynamicP,
+        Glyph::DynamicMp,
+        Glyph::DynamicMf,
+        Glyph::DynamicF,
+        Glyph::DynamicFf,
+        Glyph::DynamicFff,
+        Glyph::DynamicFfff,
     ];
 
     /// The time-signature digit glyph for `d` (0-9).
@@ -102,6 +125,22 @@ impl Glyph {
             7 => Glyph::TimeSig7,
             8 => Glyph::TimeSig8,
             _ => Glyph::TimeSig9,
+        }
+    }
+
+    /// The dynamic marking glyph for `d`.
+    pub fn dynamic(d: Dynamic) -> Glyph {
+        match d {
+            Dynamic::Pppp => Glyph::DynamicPppp,
+            Dynamic::Ppp => Glyph::DynamicPpp,
+            Dynamic::Pp => Glyph::DynamicPp,
+            Dynamic::P => Glyph::DynamicP,
+            Dynamic::Mp => Glyph::DynamicMp,
+            Dynamic::Mf => Glyph::DynamicMf,
+            Dynamic::F => Glyph::DynamicF,
+            Dynamic::Ff => Glyph::DynamicFf,
+            Dynamic::Fff => Glyph::DynamicFff,
+            Dynamic::Ffff => Glyph::DynamicFfff,
         }
     }
 
@@ -144,6 +183,16 @@ impl Glyph {
             TimeSig7 => '\u{E087}',
             TimeSig8 => '\u{E088}',
             TimeSig9 => '\u{E089}',
+            DynamicPppp => '\u{E529}',
+            DynamicPpp => '\u{E52A}',
+            DynamicPp => '\u{E52B}',
+            DynamicP => '\u{E520}',
+            DynamicMp => '\u{E52C}',
+            DynamicMf => '\u{E52D}',
+            DynamicF => '\u{E522}',
+            DynamicFf => '\u{E52F}',
+            DynamicFff => '\u{E530}',
+            DynamicFfff => '\u{E531}',
         }
     }
 
@@ -186,6 +235,16 @@ impl Glyph {
             TimeSig7 => "timeSig7",
             TimeSig8 => "timeSig8",
             TimeSig9 => "timeSig9",
+            DynamicPppp => "dynamicPPPP",
+            DynamicPpp => "dynamicPPP",
+            DynamicPp => "dynamicPP",
+            DynamicP => "dynamicPiano",
+            DynamicMp => "dynamicMP",
+            DynamicMf => "dynamicMF",
+            DynamicF => "dynamicForte",
+            DynamicFf => "dynamicFF",
+            DynamicFff => "dynamicFFF",
+            DynamicFfff => "dynamicFFFF",
         }
     }
 }

@@ -18,7 +18,7 @@ use num_rational::Rational64;
 
 use crate::clip::{Clip, MeterMap};
 use crate::ids::NoteId;
-use crate::note::{Element, Note};
+use crate::note::{Element, Marking, Note};
 use crate::pitch::{Pitch, Step};
 use crate::smufl::Glyph;
 use crate::staff::{Clef, KeySignature, Staff, Voice};
@@ -49,6 +49,7 @@ const CLEF_CHANGE_W: f32 = 2.5; // advance of a cue-size change clef
 const INSERT_LEAD: f32 = 0.4; // pad between a barline and the first change glyph
 const INSERT_TRAIL: f32 = 0.4; // pad between the last change glyph and the notes
 const ITEM_GAP: f32 = 0.3; // gap between change items inside one insert
+const DYNAMIC_Y: f32 = 6.0; // 2 spaces below the bottom line
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -491,6 +492,18 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         }
                         ledger_lines(y, x, nw, &mut ledgers);
                         hit_rects.push(HitRect { x, y: y - 0.5, w: nw, h: 1.0, note: n.id });
+                    }
+
+                    if let Some(d) = n.markings.iter().find_map(|m| match m {
+                        Marking::Dynamic(d) => Some(*d),
+                        _ => None,
+                    }) {
+                        glyphs.push(GlyphInstance {
+                            glyph: Glyph::dynamic(d),
+                            x,
+                            y: DYNAMIC_Y,
+                            voice: Some(v.index),
+                        });
                     }
 
                     if stemmed {
@@ -1593,6 +1606,7 @@ mod tests {
             Glyph::NoteheadBlack, Glyph::AccidentalSharp, Glyph::AccidentalFlat, Glyph::AccidentalNatural,
             Glyph::RestQuarter, Glyph::Rest8th, Glyph::Flag8thUp, Glyph::AugmentationDot,
             Glyph::GClefChange, Glyph::FClefChange, Glyph::CClefChange,
+            Glyph::DynamicP, Glyph::DynamicF, Glyph::DynamicMf,
         ] {
             assert!(bboxes.get(g.smufl_name()).is_some(), "Leland missing glyph {}", g.smufl_name());
         }
@@ -1600,5 +1614,28 @@ mod tests {
         let m = FontMetrics::from_smufl_json(&json);
         assert!(m.notehead_black_w > 0.5 && m.notehead_black_w < 2.0);
         assert!(m.staff_line_thickness > 0.0);
+    }
+
+    #[test]
+    fn dynamics_are_laid_out_below_staff() {
+        use crate::note::{Dynamic, Marking};
+        let mut note1 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        note1.markings.push(Marking::Dynamic(Dynamic::P));
+        let note2 = Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        let staff = staff_one_voice(Clef::Treble, vec![note1, note2]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+
+        // Find Glyph::DynamicP and verify it has the note's x, voice: Some(_), and y: DYNAMIC_Y (6.0)
+        let dynamic_p = sl.glyphs.iter().find(|g| g.glyph == Glyph::DynamicP).expect("dynamic P glyph");
+        assert_eq!(dynamic_p.y, 6.0);
+        assert_eq!(dynamic_p.voice, Some(0)); // voice index is 0 for first voice
+
+        // Assert there is no other dynamic glyph
+        let dynamic_glyphs: Vec<&GlyphInstance> = sl.glyphs.iter().filter(|g| matches!(g.glyph,
+            Glyph::DynamicPppp | Glyph::DynamicPpp | Glyph::DynamicPp | Glyph::DynamicP |
+            Glyph::DynamicMp | Glyph::DynamicMf | Glyph::DynamicF | Glyph::DynamicFf |
+            Glyph::DynamicFff | Glyph::DynamicFfff
+        )).collect();
+        assert_eq!(dynamic_glyphs.len(), 1);
     }
 }
