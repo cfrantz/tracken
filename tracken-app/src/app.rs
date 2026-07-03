@@ -295,6 +295,8 @@ impl App {
                 match transport_cluster(ui, "comp", "composition") {
                     TransportAction::Play => self.play_composition(),
                     TransportAction::Stop => self.stop(),
+                    TransportAction::Back => self.transport_skip(-1.0),
+                    TransportAction::Forward => self.transport_skip(1.0),
                     TransportAction::None => {}
                 }
                 if let Some(e) = &self.engine {
@@ -530,6 +532,8 @@ impl App {
         match transport_cluster(ui, "frag", "fragment") {
             TransportAction::Play => self.play_fragment(),
             TransportAction::Stop => self.stop(),
+            TransportAction::Back => self.transport_skip(-1.0),
+            TransportAction::Forward => self.transport_skip(1.0),
             TransportAction::None => {}
         }
         if let Some(e) = &self.engine {
@@ -818,15 +822,15 @@ impl App {
             }
         }
 
-        // Fragment playhead while auditioning the open clip.
+        // Fragment playhead while auditioning the open clip; drawn dimmer when
+        // paused so the resume point stays visible.
         if self.play_scope == PlayScope::Fragment {
             if let Some(e) = &self.engine {
-                if e.is_playing() {
-                    let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
-                    let q = e.playhead_seconds() * bpm / 60.0;
-                    let x = origin[0] + proportional_x(MusicalTime::frac((q * 720.0).round() as i64, 720)) * space;
-                    dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, 0.9]).thickness(1.5).build();
-                }
+                let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+                let q = e.playhead_seconds() * bpm / 60.0;
+                let x = origin[0] + proportional_x(MusicalTime::frac((q * 720.0).round() as i64, 720)) * space;
+                let alpha = if e.is_playing() { 0.9 } else { 0.45 };
+                dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, alpha]).thickness(1.5).build();
             }
         }
     }
@@ -1462,25 +1466,65 @@ impl App {
     }
 
     fn play_fragment(&mut self) {
+        let fresh = self.play_scope != PlayScope::Fragment;
         self.play_scope = PlayScope::Fragment;
         if let Some(e) = &self.engine {
             e.set_performance(compile_clip(&self.comp, self.clip));
-            e.play_from_start();
+            // Resume from the paused playhead; restart when the scope changed
+            // (the old position is meaningless) or the piece already ended.
+            if fresh || e.playhead_seconds() >= e.end_seconds() {
+                e.play_from_start();
+            } else {
+                e.play();
+            }
         }
     }
 
     fn play_composition(&mut self) {
+        let fresh = self.play_scope != PlayScope::Composition;
         self.play_scope = PlayScope::Composition;
         if let Some(e) = &self.engine {
             e.set_performance(compile(&self.comp));
-            e.play_from_start();
+            if fresh || e.playhead_seconds() >= e.end_seconds() {
+                e.play_from_start();
+            } else {
+                e.play();
+            }
         }
     }
 
+    /// Pause; pressing stop while already paused rewinds to the start.
     fn stop(&mut self) {
         if let Some(e) = &self.engine {
-            e.stop();
+            if e.is_playing() {
+                e.stop();
+            } else {
+                e.seek_seconds(0.0);
+            }
         }
+    }
+
+    /// Jump the playhead by `dir` bars (-1.0 / +1.0), snapped to >= 0.
+    fn transport_skip(&mut self, dir: f64) {
+        let Some(e) = &self.engine else { return };
+        let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+        let cur_q = e.playhead_seconds() * bpm / 60.0;
+        let bar_q = match self.play_scope {
+            // Fragment: the clip's meter at the playhead. Composition: the
+            // arranger ruler's fixed 4-beat bars.
+            PlayScope::Fragment => self
+                .comp
+                .clips
+                .get(&self.clip)
+                .map(|c| {
+                    let pos = MusicalTime::frac((cur_q * 720.0).round() as i64, 720);
+                    MusicalDuration(c.meter_map.measure_len_at(pos.0)).as_quarters_f64()
+                })
+                .unwrap_or(4.0),
+            PlayScope::Composition => 4.0,
+        };
+        let new_q = (cur_q + dir * bar_q).max(0.0);
+        e.seek_seconds(new_q * 60.0 / bpm);
     }
 
     fn audition_for(&self, track_id: TrackId, voice_index: u8, pitch: Pitch) -> Option<AuditionNote> {
@@ -1786,33 +1830,26 @@ enum TransportAction {
     None,
     Play,
     Stop,
+    Back,
+    Forward,
 }
 
-/// An icon transport cluster: reverse / play / stop / forward. Seek is not
-/// implemented in the engine yet, so reverse and forward render disabled.
+/// An icon transport cluster: back a bar / play / stop / forward a bar.
 fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str) -> TransportAction {
     let mut action = TransportAction::None;
-    ui.enabled(false, || {
-        ui.button(format!("{}##rev{id}", fa::ICON_BACKWARD));
+    let mut button = |icon: char, tag: &str, tip: &str, act: TransportAction| {
+        if ui.button(format!("{icon}##{tag}{id}")) {
+            action = act;
+        }
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tip);
+        }
         ui.same_line();
-    });
-    if ui.button(format!("{}##play{id}", fa::ICON_PLAY)) {
-        action = TransportAction::Play;
-    }
-    if ui.is_item_hovered() {
-        ui.tooltip_text(format!("Play {what}"));
-    }
-    ui.same_line();
-    if ui.button(format!("{}##stop{id}", fa::ICON_STOP)) {
-        action = TransportAction::Stop;
-    }
-    if ui.is_item_hovered() {
-        ui.tooltip_text("Stop");
-    }
-    ui.enabled(false, || {
-        ui.same_line();
-        ui.button(format!("{}##fwd{id}", fa::ICON_FORWARD));
-    });
+    };
+    button(fa::ICON_BACKWARD, "rev", "Back one bar", TransportAction::Back);
+    button(fa::ICON_PLAY, "play", &format!("Play {what} (resumes from the playhead)"), TransportAction::Play);
+    button(fa::ICON_STOP, "stop", "Stop (press again to rewind)", TransportAction::Stop);
+    button(fa::ICON_FORWARD, "fwd", "Forward one bar", TransportAction::Forward);
     action
 }
 

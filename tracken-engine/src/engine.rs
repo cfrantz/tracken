@@ -60,12 +60,32 @@ impl Engine {
 
     /// Rewind to the start and begin playback.
     pub fn play_from_start(&self) {
-        self.shared.rewind.store(true, Ordering::Release);
+        self.seek_seconds(0.0);
+        self.play();
+    }
+
+    /// Begin (or resume) playback from the current playhead.
+    pub fn play(&self) {
         self.shared.playing.store(true, Ordering::Release);
     }
 
+    /// Pause playback, keeping the playhead where it is.
     pub fn stop(&self) {
         self.shared.playing.store(false, Ordering::Release);
+    }
+
+    /// Jump the playhead to `t` seconds (works while playing or paused).
+    pub fn seek_seconds(&self, t: f64) {
+        let frames = (t.max(0.0) * self.sample_rate).round() as u64;
+        self.shared.seek_frames.store(frames, Ordering::Release);
+        // Reflect the jump immediately so the UI doesn't show the old
+        // position until the next audio callback.
+        self.shared.playhead_frames.store(frames, Ordering::Release);
+    }
+
+    /// End time (seconds) of the loaded performance's last event.
+    pub fn end_seconds(&self) -> f64 {
+        self.shared.perf.load().end
     }
 
     pub fn is_playing(&self) -> bool {

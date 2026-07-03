@@ -19,10 +19,14 @@ pub struct LiveEvent {
     pub msg: PerfMsg,
 }
 
+/// Sentinel for `Shared::seek_frames`: no seek requested.
+pub const NO_SEEK: u64 = u64::MAX;
+
 /// State shared between the UI thread and the audio callback.
 pub struct Shared {
     pub playing: AtomicBool,
-    pub rewind: AtomicBool,
+    /// Target frame to jump to (`NO_SEEK` when idle); rewind is a seek to 0.
+    pub seek_frames: AtomicU64,
     pub playhead_frames: AtomicU64,
     pub perf: ArcSwap<Performance>,
 }
@@ -31,7 +35,7 @@ impl Shared {
     pub fn new(perf: Performance) -> Arc<Self> {
         Arc::new(Shared {
             playing: AtomicBool::new(false),
-            rewind: AtomicBool::new(false),
+            seek_frames: AtomicU64::new(NO_SEEK),
             playhead_frames: AtomicU64::new(0),
             perf: ArcSwap::from_pointee(perf),
         })
@@ -93,8 +97,13 @@ impl Player {
             self.backend.all_notes_off();
             self.resync = true;
         }
-        if self.shared.rewind.swap(false, Ordering::AcqRel) {
-            self.frame = 0;
+        // Jump the playhead. Notes sounding across the seek are cut; a note
+        // whose onset precedes the target is skipped entirely (its Program /
+        // PitchBend / NoteOn all live before the target). Every note carries
+        // its own Program event, so no state replay is needed.
+        let seek = self.shared.seek_frames.swap(NO_SEEK, Ordering::AcqRel);
+        if seek != NO_SEEK {
+            self.frame = seek;
             self.backend.all_notes_off();
             self.resync = true;
         }
