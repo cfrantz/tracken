@@ -64,13 +64,17 @@ fn channel_for(track: &Track, voice_index: u8) -> u8 {
     }
 }
 
-fn velocity_of(note: &Note) -> u8 {
-    for m in &note.markings {
-        if let Marking::Dynamic(d) = m {
-            return dynamic_velocity(*d);
-        }
-    }
-    80 // mf default
+/// The note's own dynamic, else the one inherited from earlier in the staff.
+fn velocity_of(note: &Note, inherited: Option<Dynamic>) -> u8 {
+    note.markings
+        .iter()
+        .find_map(|m| match m {
+            Marking::Dynamic(d) => Some(*d),
+            _ => None,
+        })
+        .or(inherited)
+        .map(dynamic_velocity)
+        .unwrap_or(80) // mf default
 }
 
 fn dynamic_velocity(d: Dynamic) -> u8 {
@@ -95,7 +99,8 @@ fn bend_of(cents: i16) -> i16 {
 
 /// Lower one note to backend events on `channel`, applying `transpose`,
 /// `program` (articulation), the track `gain`, and microtonal `cents`. `base` is
-/// the placement's start; times come from integrating `tempo`. Shared by
+/// the placement's start; times come from integrating `tempo`. `dynamic` is the
+/// dynamic in effect at the note (a marking on the note itself wins). Shared by
 /// `compile` and audition. A gain that scales velocity below 1 silences the note.
 #[allow(clippy::too_many_arguments)]
 pub fn lower_note(
@@ -107,10 +112,11 @@ pub fn lower_note(
     gain: f32,
     base: MusicalTime,
     tempo: &TempoMap,
+    dynamic: Option<Dynamic>,
 ) {
     let on = seconds_at(tempo, base + note.onset);
     let off = seconds_at(tempo, base + note.onset + note.duration);
-    let velocity = (velocity_of(note) as f32 * gain).round() as i32;
+    let velocity = (velocity_of(note, dynamic) as f32 * gain).round() as i32;
     if velocity < 1 {
         return; // gained down to silence
     }
@@ -226,11 +232,28 @@ fn lower_part(
         })
         .collect();
     texts.sort_by_key(|(t, _)| *t);
+    // Dynamic markings apply to the whole staff (every voice) from their onset
+    // until the next dynamic, like technique text above.
+    let mut dyns: Vec<(MusicalTime, Dynamic)> = part
+        .staff
+        .voices
+        .values()
+        .flat_map(|v| v.elements.iter())
+        .filter_map(|e| match e {
+            Element::Note(n) => n.markings.iter().find_map(|m| match m {
+                Marking::Dynamic(d) => Some((n.onset, *d)),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect();
+    dyns.sort_by_key(|(t, _)| *t);
     for voice in part.staff.voices.values() {
         let channel = channel_for(track, voice.index);
         for n in merge_tied(&voice.elements) {
             let program = resolve_articulation(&n, &texts, instrument);
-            lower_note(events, &n, channel, transpose, program, track.state.gain, base, &comp.tempo_map);
+            let dynamic = dyns.iter().rev().find(|(t, _)| *t <= n.onset).map(|(_, d)| *d);
+            lower_note(events, &n, channel, transpose, program, track.state.gain, base, &comp.tempo_map, dynamic);
         }
     }
 }
@@ -412,6 +435,49 @@ mod tests {
         assert_eq!(perf.events[2].msg, PerfMsg::NoteOff { key: 72 });
         assert!((perf.events[2].time - 0.5).abs() < 1e-9);
         assert!((perf.end - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dynamics_persist_until_the_next_change() {
+        let mut c = one_note_comp();
+        let note_at = |q: i64, id: u64, d: Option<Dynamic>| {
+            let mut n = Note::single(
+                NoteId(id),
+                MusicalTime::quarters(q),
+                MusicalDuration::quarters(1),
+                Pitch::new(Step::C, 0, 4),
+            );
+            if let Some(d) = d {
+                n.markings.push(Marking::Dynamic(d));
+            }
+            Element::Note(n)
+        };
+        let vid: VoiceId = c.ids.fresh();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        // voice 0: unmarked, p, unmarked, f
+        part.staff.voices.values_mut().next().unwrap().elements = vec![
+            note_at(0, 10, None),
+            note_at(1, 11, Some(Dynamic::P)),
+            note_at(2, 12, None),
+            note_at(3, 13, Some(Dynamic::F)),
+        ];
+        // voice 1: an unmarked note that inherits voice 0's p (staff-wide)
+        part.staff.voices.insert(vid, Voice { index: 1, elements: vec![note_at(2, 20, None)] });
+        part.voice_count = 2;
+
+        let perf = compile(&c);
+        let mut ons: Vec<(f64, u8)> = perf
+            .events
+            .iter()
+            .filter_map(|e| match e.msg {
+                PerfMsg::NoteOn { velocity, .. } => Some((e.time, velocity)),
+                _ => None,
+            })
+            .collect();
+        ons.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let vels: Vec<u8> = ons.iter().map(|(_, v)| *v).collect();
+        // q0 default mf (before any dynamic), q1 p, q2 both voices inherit p, q3 f
+        assert_eq!(vels, vec![80, 49, 49, 49, 96]);
     }
 
     #[test]

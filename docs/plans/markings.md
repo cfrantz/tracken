@@ -19,6 +19,9 @@ switches articulations — what's missing is rendering and editing UI.
    keybinds in v1.
 2. A note holds **at most one dynamic**: setting one replaces any existing
    `Marking::Dynamic`; "Clear" removes it. Other markings are independent toggles.
+   In playback a dynamic applies **staff-wide** (all voices) from its onset until the
+   next dynamic; notes before the first dynamic default to mf (added post-Phase-1 at
+   the user's request — `velocity_of` originally read only the note's own marking).
 3. Dynamics render **below the staff at a fixed y**, left-aligned at the notehead x,
    **voice-tagged** (colored by voice). Collision avoidance (two voices' dynamics at one
    onset, or very low notes) is out of scope for v1.
