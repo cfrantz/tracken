@@ -44,6 +44,10 @@ const TS_DIGIT_W: f32 = 1.7; // time-signature digit advance
 const KEY_SIG_X: f32 = 3.3; // x where the key signature starts (right after the clef)
 const KEY_ACC_W: f32 = 1.0; // key-signature accidental advance
 const KEY_SIG_PAD: f32 = 0.5; // trailing pad after the last key accidental
+const CLEF_CHANGE_W: f32 = 2.5; // advance of a cue-size change clef
+const INSERT_LEAD: f32 = 0.4; // pad between a barline and the first change glyph
+const INSERT_TRAIL: f32 = 0.4; // pad between the last change glyph and the notes
+const ITEM_GAP: f32 = 0.3; // gap between change items inside one insert
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -240,6 +244,17 @@ impl Spacing {
         x
     }
 
+    /// Width of the insert exactly at `onset` (0 when none).
+    pub fn insert_at(&self, onset: MusicalTime) -> f32 {
+        self.inserts.iter().find(|(t, _)| *t == onset).map(|(_, w)| *w).unwrap_or(0.0)
+    }
+
+    /// Left edge of the gap at `onset`: where the barline sits and change
+    /// furniture starts. Equals [`Spacing::x`] when no insert is there.
+    pub fn gap_start(&self, onset: MusicalTime) -> f32 {
+        self.x(onset) - self.insert_at(onset)
+    }
+
     /// Inverse of [`Spacing::x`]: quarter-note position for an x (staff spaces).
     /// An x inside an inserted gap maps to that gap's boundary onset.
     pub fn quarters_at_x(&self, x: f32) -> f64 {
@@ -273,16 +288,89 @@ pub struct Layout {
     pub spacing: Spacing,
 }
 
+/// The staff's clef and key changes as (measure-snapped onset, value) lists,
+/// sorted by onset. Event onsets should already sit on measure starts; snap
+/// defensively with `bar_ceil` when reading.
+fn staff_changes(staff: &Staff, meter: &MeterMap) -> (Vec<(MusicalTime, Clef)>, Vec<(MusicalTime, KeySignature)>) {
+    let mut clefs = Vec::new();
+    let mut keys = Vec::new();
+    for ev in &staff.events {
+        let b = meter.bar_ceil(ev.onset);
+        match &ev.kind {
+            crate::staff::StaffEventKind::ClefChange(c) => clefs.push((b, *c)),
+            crate::staff::StaffEventKind::KeyChange(k) => keys.push((b, *k)),
+            _ => {}
+        }
+    }
+    clefs.sort_by_key(|(t, _)| t.0);
+    keys.sort_by_key(|(t, _)| t.0);
+    (clefs, keys)
+}
+
+/// The value in effect at `at` from a sorted change list, else `base`.
+fn change_at<T: Copy>(base: T, changes: &[(MusicalTime, T)], at: MusicalTime) -> T {
+    changes.iter().take_while(|(t, _)| t.0 <= at.0).last().map(|(_, v)| *v).unwrap_or(base)
+}
+
+/// Advance of a mid-staff time signature (widest digit row).
+fn ts_width(num: u8, den: u8) -> f32 {
+    ts_digits(num).len().max(ts_digits(den).len()) as f32 * TS_DIGIT_W
+}
+
+/// Extra width to insert at each measure boundary for change furniture:
+/// max across staves of (change-clef + new-key-signature width), plus the
+/// clip-wide time-signature width and padding.
+fn boundary_inserts<'a>(
+    staves: impl Iterator<Item = &'a Staff>,
+    meter: &MeterMap,
+    length: MusicalDuration,
+) -> Vec<(MusicalTime, f32)> {
+    use std::collections::BTreeMap;
+    let mut widths: BTreeMap<Rational64, f32> = BTreeMap::new();
+    for staff in staves {
+        let (clefs, keys) = staff_changes(staff, meter);
+        let mut per_staff: BTreeMap<Rational64, f32> = BTreeMap::new();
+        for (b, _) in &clefs {
+            if b.0 > Rational64::from_integer(0) && b.0 <= length.0 {
+                *per_staff.entry(b.0).or_default() += CLEF_CHANGE_W + ITEM_GAP;
+            }
+        }
+        for (b, k) in &keys {
+            let w = key_acc_count(*k) as f32 * KEY_ACC_W;
+            if b.0 > Rational64::from_integer(0) && b.0 <= length.0 && w > 0.0 {
+                *per_staff.entry(b.0).or_default() += w + ITEM_GAP;
+            }
+        }
+        for (b, w) in per_staff {
+            let e = widths.entry(b).or_default();
+            *e = e.max(w);
+        }
+    }
+    for pt in &meter.points {
+        if pt.pos.0 > Rational64::from_integer(0) && pt.pos.0 <= length.0 {
+            *widths.entry(pt.pos.0).or_default() += ts_width(pt.numerator, pt.denominator) + ITEM_GAP;
+        }
+    }
+    widths
+        .into_iter()
+        .map(|(b, w)| (MusicalTime(b), INSERT_LEAD + w + (INSERT_TRAIL - ITEM_GAP)))
+        .collect()
+}
+
 /// Lay out a whole clip: one staff per part, stacked vertically. Computes ONE
 /// [`Spacing`] for the whole clip (staves must stay column-aligned): the gutter
-/// grows to fit the widest key signature across staves.
+/// grows to fit the widest key signature across staves, and measure boundaries
+/// with clef/key/meter changes get insert room shared by every staff.
 pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     let key_w = clip
         .parts
         .values()
         .map(|p| key_sig_width(p.staff.clef, p.staff.default_key))
         .fold(0.0f32, f32::max);
-    let spacing = Spacing { gutter: NOTES_START + key_w, inserts: Vec::new() };
+    let spacing = Spacing {
+        gutter: NOTES_START + key_w,
+        inserts: boundary_inserts(clip.parts.values().map(|p| &p.staff), &clip.meter_map, clip.length),
+    };
     let mut staves = Vec::new();
     let mut width = 0.0f32;
     for (i, part) in clip.parts.values().enumerate() {
@@ -293,12 +381,12 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     Layout { width, staves, spacing }
 }
 
-/// Lay out a single staff with its own gutter (test/standalone convenience;
-/// [`layout_clip`] threads its shared spacing instead).
+/// Lay out a single staff with its own gutter and inserts (test/standalone
+/// convenience; [`layout_clip`] threads its shared spacing instead).
 pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
     let spacing = Spacing {
         gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key),
-        inserts: Vec::new(),
+        inserts: boundary_inserts(std::iter::once(staff), meter, length),
     };
     layout_staff_in(staff, length, meter, m, &spacing)
 }
@@ -314,21 +402,48 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
     push_key_sig(&mut glyphs, staff.clef, staff.default_key, KEY_SIG_X);
 
+    let (clef_changes, key_changes) = staff_changes(staff, meter);
+
     // Time signatures: the initial one after the clef + key signature (aligned
-    // across staves at a fixed distance from the gutter), plus any meter changes.
+    // across staves at a fixed distance from the gutter); meter changes sit in
+    // their boundary's inserted gap, right-aligned so they line up across staves.
     for pt in &meter.points {
         if pt.pos.0 > length.0 {
             break;
         }
-        let x = if pt.pos == MusicalTime::ZERO { sp.gutter - (NOTES_START - TS_X) } else { sp.x(pt.pos) + 0.4 };
+        let x = if pt.pos == MusicalTime::ZERO {
+            sp.gutter - (NOTES_START - TS_X)
+        } else {
+            sp.x(pt.pos) - INSERT_TRAIL - ts_width(pt.numerator, pt.denominator)
+        };
         push_time_sig(&mut glyphs, pt.numerator, pt.denominator, x);
+    }
+
+    // Mid-staff clef and key changes, drawn inside the inserted gap just after
+    // the barline (cue clef first, then the new key's signature).
+    let mut change_bars: Vec<MusicalTime> = clef_changes.iter().map(|(t, _)| *t).chain(key_changes.iter().map(|(t, _)| *t)).collect();
+    change_bars.sort_by_key(|t| t.0);
+    change_bars.dedup();
+    for b in change_bars {
+        if b.0 <= Rational64::from_integer(0) || b.0 > length.0 {
+            continue;
+        }
+        let mut fx = sp.gap_start(b) + INSERT_LEAD;
+        if let Some((_, c)) = clef_changes.iter().find(|(t, _)| *t == b) {
+            glyphs.push(GlyphInstance { glyph: clef_change_glyph(*c), x: fx, y: clef_y(*c), voice: None });
+            fx += CLEF_CHANGE_W + ITEM_GAP;
+        }
+        if let Some((_, k)) = key_changes.iter().find(|(t, _)| *t == b) {
+            let clef_here = change_at(staff.clef, &clef_changes, b);
+            push_key_sig(&mut glyphs, clef_here, *k, fx);
+        }
     }
 
     let voice_count = staff.voices.len();
     let mut voices: Vec<&Voice> = staff.voices.values().collect();
     voices.sort_by_key(|v| v.index);
 
-    let acc_plan = accidental_plan(staff, meter, length);
+    let acc_plan = accidental_plan(staff, meter, length, &key_changes);
 
     for v in &voices {
         for el in &v.elements {
@@ -344,7 +459,8 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                     }
                     let (head, flags, dots, stemmed) = classify(n.duration.0);
                     let nw = m.notehead_width(head);
-                    let ys: Vec<f32> = n.pitches.iter().map(|p| pitch_y(staff.clef, *p)).collect();
+                    let clef = change_at(staff.clef, &clef_changes, n.onset);
+                    let ys: Vec<f32> = n.pitches.iter().map(|p| pitch_y(clef, *p)).collect();
 
                     for (pi, &y) in ys.iter().enumerate() {
                         glyphs.push(GlyphInstance { glyph: head, x, y, voice: Some(v.index) });
@@ -410,9 +526,11 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     }
 
     let end = MusicalTime(length.0);
-    // Barlines: each measure start after the first, plus a final barline at the end.
-    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| sp.x(*s)).collect();
-    barlines.push(sp.x(end));
+    // Barlines: each measure start after the first, plus a final barline at the
+    // end. A barline sits at the left edge of its boundary's inserted gap so
+    // change furniture reads as belonging to the new measure.
+    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| sp.gap_start(*s)).collect();
+    barlines.push(sp.gap_start(end));
 
     // Auto-derived rests, per voice, filling gaps per the meter.
     let mut rests = Vec::new();
@@ -439,7 +557,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
             let x1 = sp.x(b.onset);
             for pa in a.pitches.iter() {
                 if b.pitches.iter().any(|pb| pb.midi() == pa.midi()) {
-                    let y = pitch_y(staff.clef, *pa);
+                    let y = pitch_y(change_at(staff.clef, &clef_changes, a.onset), *pa);
                     ties.push(TieArc { x0, x1, y, up: y < 2.0, voice: v.index });
                 }
             }
@@ -721,6 +839,17 @@ fn clef_glyph(c: Clef) -> Glyph {
     }
 }
 
+/// Cue-size clef for a mid-staff change (percussion has no cue variant; the
+/// full-size glyph stands in).
+fn clef_change_glyph(c: Clef) -> Glyph {
+    match c {
+        Clef::Treble => Glyph::GClefChange,
+        Clef::Bass => Glyph::FClefChange,
+        Clef::Alto | Clef::Tenor => Glyph::CClefChange,
+        Clef::Percussion => Glyph::PercussionClef,
+    }
+}
+
 fn clef_y(c: Clef) -> f32 {
     match c {
         Clef::Treble => 3.0,
@@ -815,12 +944,18 @@ fn push_key_sig(glyphs: &mut Vec<GlyphInstance>, clef: Clef, key: KeySignature, 
 
 /// Which pitches of which notes get a visible accidental: per staff, walk all
 /// notes in onset order across every voice with a per-measure accidental state
-/// seeded from the key. A glyph is emitted only where the written alteration
-/// differs from the effective state (a natural when the state says otherwise
-/// and the pitch is unaltered); the state then remembers it for the rest of
-/// the measure. Percussion staves act as C major.
-fn accidental_plan(staff: &Staff, meter: &MeterMap, length: MusicalDuration) -> HashMap<NoteId, Vec<Option<Glyph>>> {
-    let key = if staff.clef == Clef::Percussion { KeySignature::default() } else { staff.default_key };
+/// seeded from the key in effect (default key + key changes). A glyph is
+/// emitted only where the written alteration differs from the effective state
+/// (a natural when the state says otherwise and the pitch is unaltered); the
+/// state then remembers it for the rest of the measure. Percussion staves act
+/// as C major.
+fn accidental_plan(
+    staff: &Staff,
+    meter: &MeterMap,
+    length: MusicalDuration,
+    key_changes: &[(MusicalTime, KeySignature)],
+) -> HashMap<NoteId, Vec<Option<Glyph>>> {
+    let percussion = staff.clef == Clef::Percussion;
     let mut notes: Vec<(u8, &Note)> = Vec::new();
     for v in staff.voices.values() {
         for el in &v.elements {
@@ -840,6 +975,11 @@ fn accidental_plan(staff: &Staff, meter: &MeterMap, length: MusicalDuration) -> 
             state.clear();
             next_start += 1;
         }
+        let key = if percussion {
+            KeySignature::default()
+        } else {
+            change_at(staff.default_key, key_changes, n.onset)
+        };
         let mut per = Vec::with_capacity(n.pitches.len());
         for p in &n.pitches {
             let effective = state.get(&(p.step, p.octave)).copied().unwrap_or_else(|| key_alter(key, p.step));
@@ -1268,6 +1408,113 @@ mod tests {
         assert_eq!(l.staves[0].staff.barlines[0], l.spacing.x(MusicalTime::quarters(4)));
     }
 
+    fn with_events(mut staff: Staff, events: Vec<crate::staff::StaffEvent>) -> Staff {
+        staff.events = events;
+        staff
+    }
+
+    fn ev(q: i64, kind: crate::staff::StaffEventKind) -> crate::staff::StaffEvent {
+        crate::staff::StaffEvent { onset: MusicalTime::quarters(q), kind }
+    }
+
+    #[test]
+    fn meter_change_gets_room_and_sits_after_the_barline() {
+        use crate::clip::MeterPoint;
+        let meter = MeterMap {
+            points: vec![
+                MeterPoint { pos: MusicalTime::ZERO, numerator: 4, denominator: 4 },
+                MeterPoint { pos: MusicalTime::quarters(4), numerator: 3, denominator: 4 },
+            ],
+        };
+        let n = Note::single(NoteId(1), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::C, 0, 5));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![n]), MusicalDuration::quarters(7), &meter, &FontMetrics::default());
+
+        // TimeSig3 appears only at the change; it sits after the bar-2 barline
+        // and before the note at the change's onset.
+        let ts3 = sl.glyphs.iter().find(|g| g.glyph == Glyph::TimeSig3).expect("mid-staff TS drawn");
+        let barline = sl.barlines[0];
+        let head = sl.glyphs.iter().find(|g| g.glyph == Glyph::NoteheadBlack).unwrap();
+        assert!(ts3.x > barline, "TS after the barline: {} > {}", ts3.x, barline);
+        assert!(ts3.x < head.x, "TS before the measure's notes");
+        // the note at the boundary is shifted right by the insert width
+        assert_eq!(head.x, 6.0 + 4.0 * 6.0 + (INSERT_LEAD + ts_width(3, 4) + INSERT_TRAIL));
+    }
+
+    #[test]
+    fn clef_change_flips_subsequent_note_positions() {
+        use crate::staff::StaffEventKind;
+        // C4 in bar 1 (treble: below the staff), C4 in bar 2 after a bass clef
+        // change (above the staff).
+        let notes = vec![
+            Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4)),
+            Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::C, 0, 4)),
+        ];
+        let staff = with_events(
+            staff_one_voice(Clef::Treble, notes),
+            vec![ev(4, StaffEventKind::ClefChange(Clef::Bass))],
+        );
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+        let mut heads: Vec<&GlyphInstance> = sl.glyphs.iter().filter(|g| g.glyph == Glyph::NoteheadBlack).collect();
+        heads.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+        assert_eq!(heads[0].y, 5.0, "treble middle C");
+        assert_eq!(heads[1].y, -1.0, "bass middle C after the change");
+        // the cue clef is drawn in the gap, after the barline
+        let cue = sl.glyphs.iter().find(|g| g.glyph == Glyph::FClefChange).expect("cue clef drawn");
+        assert!(cue.x > sl.barlines[0] && cue.x < heads[1].x);
+    }
+
+    #[test]
+    fn key_change_updates_accidentals_from_its_bar() {
+        use crate::staff::StaffEventKind;
+        // C major, key change to G major at bar 2: F#5 in bar 1 needs a sharp,
+        // F#5 in bar 2 is in key; the new signature is drawn in the gap.
+        let notes = vec![
+            Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::F, 1, 5)),
+            Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::F, 1, 5)),
+        ];
+        let staff = with_events(
+            staff_one_voice(Clef::Treble, notes),
+            vec![ev(4, StaffEventKind::KeyChange(KeySignature { fifths: 1 }))],
+        );
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(note_accidentals(&sl), vec![Glyph::AccidentalSharp], "only the bar-1 F# gets a glyph");
+        // one furniture sharp (the mid-staff signature), drawn inside the gap:
+        // after the barline, before the bar-2 note
+        let sig: Vec<&GlyphInstance> = sl.glyphs.iter().filter(|g| g.voice.is_none() && is_accidental(g.glyph)).collect();
+        assert_eq!(sig.len(), 1);
+        let bar2_head_x = sl.glyphs.iter().filter(|g| g.glyph == Glyph::NoteheadBlack).map(|g| g.x).fold(f32::NEG_INFINITY, f32::max);
+        assert!(sig[0].x > sl.barlines[0] && sig[0].x < bar2_head_x);
+    }
+
+    #[test]
+    fn click_mapping_round_trips_across_an_insert() {
+        use crate::clip::MeterPoint;
+        let meter = MeterMap {
+            points: vec![
+                MeterPoint { pos: MusicalTime::ZERO, numerator: 4, denominator: 4 },
+                MeterPoint { pos: MusicalTime::quarters(4), numerator: 3, denominator: 4 },
+            ],
+        };
+        let notes = vec![
+            Note::single(NoteId(1), MusicalTime::quarters(2), MusicalDuration::quarters(1), p(Step::C, 0, 5)),
+            Note::single(NoteId(2), MusicalTime::quarters(5), MusicalDuration::quarters(1), p(Step::C, 0, 5)),
+        ];
+        let staff = staff_one_voice(Clef::Treble, notes);
+        let length = MusicalDuration::quarters(7);
+        let sp = Spacing {
+            gutter: NOTES_START,
+            inserts: boundary_inserts(std::iter::once(&staff), &meter, length),
+        };
+        let sl = layout_staff(&staff, length, &meter, &FontMetrics::default());
+        // hit-rect x agrees with the spacing on both sides of the insert, and
+        // the inverse mapping lands back on each note's onset
+        assert_eq!(sp.inserts.len(), 1, "one insert at the meter change");
+        for (h, q) in sl.hit_rects.iter().zip([2.0f64, 5.0]) {
+            assert_eq!(h.x, sp.x(MusicalTime::frac((q * 4.0) as i64, 4)));
+            assert!((sp.quarters_at_x(h.x) - q).abs() < 1e-4);
+        }
+    }
+
     #[test]
     fn fixed_spacing_matches_proportional_grid() {
         let sp = Spacing::fixed();
@@ -1313,6 +1560,7 @@ mod tests {
             Glyph::GClef, Glyph::FClef, Glyph::CClef, Glyph::NoteheadWhole, Glyph::NoteheadHalf,
             Glyph::NoteheadBlack, Glyph::AccidentalSharp, Glyph::AccidentalFlat, Glyph::AccidentalNatural,
             Glyph::RestQuarter, Glyph::Rest8th, Glyph::Flag8thUp, Glyph::AugmentationDot,
+            Glyph::GClefChange, Glyph::FClefChange, Glyph::CClefChange,
         ] {
             assert!(bboxes.get(g.smufl_name()).is_some(), "Leland missing glyph {}", g.smufl_name());
         }

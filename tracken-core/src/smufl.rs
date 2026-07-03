@@ -9,6 +9,11 @@ pub enum Glyph {
     CClef,
     PercussionClef,
 
+    /// Cue-size clefs for mid-staff clef changes.
+    GClefChange,
+    FClefChange,
+    CClefChange,
+
     NoteheadWhole,
     NoteheadHalf,
     NoteheadBlack,
@@ -46,11 +51,14 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 32] = [
+    pub const ALL: [Glyph; 35] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
         Glyph::PercussionClef,
+        Glyph::GClefChange,
+        Glyph::FClefChange,
+        Glyph::CClefChange,
         Glyph::NoteheadWhole,
         Glyph::NoteheadHalf,
         Glyph::NoteheadBlack,
@@ -105,6 +113,9 @@ impl Glyph {
             FClef => '\u{E062}',
             CClef => '\u{E05C}',
             PercussionClef => '\u{E069}',
+            GClefChange => '\u{E07A}',
+            CClefChange => '\u{E07B}',
+            FClefChange => '\u{E07C}',
             NoteheadWhole => '\u{E0A2}',
             NoteheadHalf => '\u{E0A3}',
             NoteheadBlack => '\u{E0A4}',
@@ -144,6 +155,9 @@ impl Glyph {
             FClef => "fClef",
             CClef => "cClef",
             PercussionClef => "unpitchedPercussionClef1",
+            GClefChange => "gClefChange",
+            CClefChange => "cClefChange",
+            FClefChange => "fClefChange",
             NoteheadWhole => "noteheadWhole",
             NoteheadHalf => "noteheadHalf",
             NoteheadBlack => "noteheadBlack",
