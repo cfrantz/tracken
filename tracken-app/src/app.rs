@@ -1315,7 +1315,8 @@ impl App {
     }
 
     fn pitch_for(&self, semitone: i32) -> Pitch {
-        pitch_from_midi((self.base_octave as i32 + 1) * 12 + semitone)
+        let key = self.key_at(self.active_part, self.cursor);
+        spell_midi((self.base_octave as i32 + 1) * 12 + semitone, key)
     }
 
     fn voice_indices(&self) -> Vec<u8> {
@@ -1469,8 +1470,9 @@ impl App {
         self.history.begin("transpose");
         for nid in targets {
             if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                let key = self.key_at(part, note.onset);
                 for p in note.pitches.iter_mut() {
-                    *p = pitch_from_midi(p.midi() + semitones);
+                    *p = spell_midi(p.midi() + semitones, key);
                 }
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }
@@ -2162,25 +2164,6 @@ fn transpose_diatonic(p: Pitch, steps: i32) -> Pitch {
         _ => Step::B,
     };
     Pitch { step, alter: p.alter, octave, cents: p.cents }
-}
-
-fn pitch_from_midi(midi: i32) -> Pitch {
-    let octave = (midi.div_euclid(12) - 1) as i8;
-    let (step, alter) = match midi.rem_euclid(12) {
-        0 => (Step::C, 0),
-        1 => (Step::C, 1),
-        2 => (Step::D, 0),
-        3 => (Step::D, 1),
-        4 => (Step::E, 0),
-        5 => (Step::F, 0),
-        6 => (Step::F, 1),
-        7 => (Step::G, 0),
-        8 => (Step::G, 1),
-        9 => (Step::A, 0),
-        10 => (Step::A, 1),
-        _ => (Step::B, 0),
-    };
-    Pitch::new(step, alter, octave)
 }
 
 /// A fresh, minimal project (one piano track + one empty clip) for File > New.

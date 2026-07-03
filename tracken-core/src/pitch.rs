@@ -69,3 +69,64 @@ impl Pitch {
         self.octave as i32 * 7 + self.step.index()
     }
 }
+
+/// Spell a MIDI note number as a pitch appropriate for `key`: flat keys spell
+/// the black keys as Db/Eb/Gb/Ab/Bb, everything else keeps the sharp spelling.
+pub fn spell_midi(midi: i32, key: crate::staff::KeySignature) -> Pitch {
+    let octave = (midi.div_euclid(12) - 1) as i8;
+    let (step, alter) = if key.fifths < 0 {
+        match midi.rem_euclid(12) {
+            0 => (Step::C, 0),
+            1 => (Step::D, -1),
+            2 => (Step::D, 0),
+            3 => (Step::E, -1),
+            4 => (Step::E, 0),
+            5 => (Step::F, 0),
+            6 => (Step::G, -1),
+            7 => (Step::G, 0),
+            8 => (Step::A, -1),
+            9 => (Step::A, 0),
+            10 => (Step::B, -1),
+            _ => (Step::B, 0),
+        }
+    } else {
+        match midi.rem_euclid(12) {
+            0 => (Step::C, 0),
+            1 => (Step::C, 1),
+            2 => (Step::D, 0),
+            3 => (Step::D, 1),
+            4 => (Step::E, 0),
+            5 => (Step::F, 0),
+            6 => (Step::F, 1),
+            7 => (Step::G, 0),
+            8 => (Step::G, 1),
+            9 => (Step::A, 0),
+            10 => (Step::A, 1),
+            _ => (Step::B, 0),
+        }
+    };
+    Pitch::new(step, alter, octave)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::staff::KeySignature;
+
+    #[test]
+    fn test_spell_midi() {
+        let flat_key = KeySignature { fifths: -3 }; // Eb Major
+        let sharp_key = KeySignature { fifths: 1 }; // G Major
+
+        // MIDI 68 is G#/Ab
+        let p_flat = spell_midi(68, flat_key);
+        assert_eq!(p_flat.step, Step::A);
+        assert_eq!(p_flat.alter, -1);
+        assert_eq!(p_flat.octave, 4);
+
+        let p_sharp = spell_midi(68, sharp_key);
+        assert_eq!(p_sharp.step, Step::G);
+        assert_eq!(p_sharp.alter, 1);
+        assert_eq!(p_sharp.octave, 4);
+    }
+}
