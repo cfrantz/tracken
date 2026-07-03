@@ -12,14 +12,16 @@
 //! spacing, flags rather than beams, noteheads stacked for chords. Beaming and
 //! optical spacing are later polish.
 
+use std::collections::HashMap;
+
 use num_rational::Rational64;
 
 use crate::clip::{Clip, MeterMap};
 use crate::ids::NoteId;
 use crate::note::{Element, Note};
-use crate::pitch::Pitch;
+use crate::pitch::{Pitch, Step};
 use crate::smufl::Glyph;
-use crate::staff::{Clef, Staff, Voice};
+use crate::staff::{Clef, KeySignature, Staff, Voice};
 use crate::timing::{MusicalDuration, MusicalTime};
 
 // Layout constants (staff spaces). Spacing is FIXED-GRID: x is a pure function of
@@ -39,6 +41,9 @@ const BEAM_GAP: f32 = 0.75; // center-to-center spacing between stacked beams
 const BEAMLET: f32 = 1.0; // partial-beam stub length
 const TS_X: f32 = 3.3; // x of the initial time signature (clear of the clef, ~2.56 wide)
 const TS_DIGIT_W: f32 = 1.7; // time-signature digit advance
+const KEY_SIG_X: f32 = 3.3; // x where the key signature starts (right after the clef)
+const KEY_ACC_W: f32 = 1.0; // key-signature accidental advance
+const KEY_SIG_PAD: f32 = 0.5; // trailing pad after the last key accidental
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -269,9 +274,15 @@ pub struct Layout {
 }
 
 /// Lay out a whole clip: one staff per part, stacked vertically. Computes ONE
-/// [`Spacing`] for the whole clip (staves must stay column-aligned).
+/// [`Spacing`] for the whole clip (staves must stay column-aligned): the gutter
+/// grows to fit the widest key signature across staves.
 pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
-    let spacing = Spacing::fixed();
+    let key_w = clip
+        .parts
+        .values()
+        .map(|p| key_sig_width(p.staff.clef, p.staff.default_key))
+        .fold(0.0f32, f32::max);
+    let spacing = Spacing { gutter: NOTES_START + key_w, inserts: Vec::new() };
     let mut staves = Vec::new();
     let mut width = 0.0f32;
     for (i, part) in clip.parts.values().enumerate() {
@@ -282,10 +293,14 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     Layout { width, staves, spacing }
 }
 
-/// Lay out a single staff with the default fixed-grid spacing (test/standalone
-/// convenience; [`layout_clip`] threads its shared spacing instead).
+/// Lay out a single staff with its own gutter (test/standalone convenience;
+/// [`layout_clip`] threads its shared spacing instead).
 pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
-    layout_staff_in(staff, length, meter, m, &Spacing::fixed())
+    let spacing = Spacing {
+        gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key),
+        inserts: Vec::new(),
+    };
+    layout_staff_in(staff, length, meter, m, &spacing)
 }
 
 /// Lay out a single staff (clef + all voices) over a clip of `length`.
@@ -297,19 +312,23 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     let mut cands: Vec<StemCand> = Vec::new();
 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
+    push_key_sig(&mut glyphs, staff.clef, staff.default_key, KEY_SIG_X);
 
-    // Time signatures: the initial one after the clef, plus any meter changes.
+    // Time signatures: the initial one after the clef + key signature (aligned
+    // across staves at a fixed distance from the gutter), plus any meter changes.
     for pt in &meter.points {
         if pt.pos.0 > length.0 {
             break;
         }
-        let x = if pt.pos == MusicalTime::ZERO { TS_X } else { sp.x(pt.pos) + 0.4 };
+        let x = if pt.pos == MusicalTime::ZERO { sp.gutter - (NOTES_START - TS_X) } else { sp.x(pt.pos) + 0.4 };
         push_time_sig(&mut glyphs, pt.numerator, pt.denominator, x);
     }
 
     let voice_count = staff.voices.len();
     let mut voices: Vec<&Voice> = staff.voices.values().collect();
     voices.sort_by_key(|v| v.index);
+
+    let acc_plan = accidental_plan(staff, meter, length);
 
     for v in &voices {
         for el in &v.elements {
@@ -327,9 +346,9 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                     let nw = m.notehead_width(head);
                     let ys: Vec<f32> = n.pitches.iter().map(|p| pitch_y(staff.clef, *p)).collect();
 
-                    for (p, &y) in n.pitches.iter().zip(&ys) {
+                    for (pi, &y) in ys.iter().enumerate() {
                         glyphs.push(GlyphInstance { glyph: head, x, y, voice: Some(v.index) });
-                        if let Some(acc) = accidental_glyph(p.alter) {
+                        if let Some(acc) = acc_plan.get(&n.id).and_then(|per| per.get(pi)).copied().flatten() {
                             glyphs.push(GlyphInstance {
                                 glyph: acc,
                                 x: x - m.accidental_w - ACCIDENTAL_GAP,
@@ -448,7 +467,7 @@ pub fn pitch_y(clef: Clef, pitch: Pitch) -> f32 {
         Clef::Treble => (32, 3.0),   // G4 on the 2nd line from the bottom
         Clef::Bass => (24, 1.0),     // F3 on the 4th line from the bottom
         Clef::Alto => (28, 2.0),     // C4 on the middle line
-        Clef::Tenor => (28, 3.0),    // C4 on the 4th line from the bottom
+        Clef::Tenor => (28, 1.0),    // C4 on the 4th line from the bottom
         Clef::Percussion => (28, 2.0),
     };
     ref_y - (pitch.diatonic() - ref_dia) as f32 * 0.5
@@ -707,19 +726,133 @@ fn clef_y(c: Clef) -> f32 {
         Clef::Treble => 3.0,
         Clef::Bass => 1.0,
         Clef::Alto => 2.0,
-        Clef::Tenor => 3.0,
+        Clef::Tenor => 1.0,
         Clef::Percussion => 2.0,
     }
 }
 
-fn accidental_glyph(alter: i8) -> Option<Glyph> {
+/// Glyph for an alteration; 0 is a natural (the caller decides *whether* an
+/// accidental is shown — see [`accidental_plan`]).
+fn accidental_glyph(alter: i8) -> Glyph {
     match alter {
-        2 => Some(Glyph::AccidentalDoubleSharp),
-        1 => Some(Glyph::AccidentalSharp),
-        -1 => Some(Glyph::AccidentalFlat),
-        -2 => Some(Glyph::AccidentalDoubleFlat),
-        _ => None,
+        2 => Glyph::AccidentalDoubleSharp,
+        1 => Glyph::AccidentalSharp,
+        -1 => Glyph::AccidentalFlat,
+        -2 => Glyph::AccidentalDoubleFlat,
+        _ => Glyph::AccidentalNatural,
     }
+}
+
+/// Key-signature accidental order around the circle of fifths.
+const SHARP_ORDER: [Step; 7] = [Step::F, Step::C, Step::G, Step::D, Step::A, Step::E, Step::B];
+const FLAT_ORDER: [Step; 7] = [Step::B, Step::E, Step::A, Step::D, Step::G, Step::C, Step::F];
+
+/// Number of accidentals a key signature draws (0..=7).
+fn key_acc_count(key: KeySignature) -> usize {
+    (key.fifths.unsigned_abs() as usize).min(7)
+}
+
+/// The key's base alteration for a step (+1 in sharp keys' sharped steps, ...).
+fn key_alter(key: KeySignature, step: Step) -> i8 {
+    let n = key_acc_count(key);
+    if key.fifths > 0 && SHARP_ORDER[..n].contains(&step) {
+        1
+    } else if key.fifths < 0 && FLAT_ORDER[..n].contains(&step) {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Horizontal room the key signature needs (0 when nothing is drawn).
+fn key_sig_width(clef: Clef, key: KeySignature) -> f32 {
+    let n = key_acc_count(key);
+    if clef == Clef::Percussion || n == 0 {
+        0.0
+    } else {
+        n as f32 * KEY_ACC_W + KEY_SIG_PAD
+    }
+}
+
+/// y of the `i`-th key-signature accidental in a clef, standard engraving
+/// positions. Tenor sharps have their own pattern (F#/G# drop an octave to
+/// stay on the staff); everything else is the treble pattern shifted by the
+/// clef's offset.
+fn key_acc_y(clef: Clef, i: usize, sharps: bool) -> f32 {
+    const SHARPS_TREBLE: [f32; 7] = [0.0, 1.5, -0.5, 1.0, 2.5, 0.5, 2.0];
+    const FLATS_TREBLE: [f32; 7] = [2.0, 0.5, 2.5, 1.0, 3.0, 1.5, 3.5];
+    const SHARPS_TENOR: [f32; 7] = [3.0, 1.0, 2.5, 0.5, 2.0, 0.0, 1.5];
+    if clef == Clef::Tenor && sharps {
+        return SHARPS_TENOR[i];
+    }
+    let offset = match clef {
+        Clef::Treble => 0.0,
+        Clef::Bass => 1.0,
+        Clef::Alto => 0.5,
+        Clef::Tenor => -0.5,
+        Clef::Percussion => 0.0,
+    };
+    (if sharps { SHARPS_TREBLE[i] } else { FLATS_TREBLE[i] }) + offset
+}
+
+/// Key-signature accidentals as staff furniture starting at `x0`.
+/// Percussion staves draw no key signature.
+fn push_key_sig(glyphs: &mut Vec<GlyphInstance>, clef: Clef, key: KeySignature, x0: f32) {
+    if clef == Clef::Percussion {
+        return;
+    }
+    let sharps = key.fifths > 0;
+    let glyph = if sharps { Glyph::AccidentalSharp } else { Glyph::AccidentalFlat };
+    for i in 0..key_acc_count(key) {
+        glyphs.push(GlyphInstance {
+            glyph,
+            x: x0 + i as f32 * KEY_ACC_W,
+            y: key_acc_y(clef, i, sharps),
+            voice: None,
+        });
+    }
+}
+
+/// Which pitches of which notes get a visible accidental: per staff, walk all
+/// notes in onset order across every voice with a per-measure accidental state
+/// seeded from the key. A glyph is emitted only where the written alteration
+/// differs from the effective state (a natural when the state says otherwise
+/// and the pitch is unaltered); the state then remembers it for the rest of
+/// the measure. Percussion staves act as C major.
+fn accidental_plan(staff: &Staff, meter: &MeterMap, length: MusicalDuration) -> HashMap<NoteId, Vec<Option<Glyph>>> {
+    let key = if staff.clef == Clef::Percussion { KeySignature::default() } else { staff.default_key };
+    let mut notes: Vec<(u8, &Note)> = Vec::new();
+    for v in staff.voices.values() {
+        for el in &v.elements {
+            if let Element::Note(n) = el {
+                notes.push((v.index, n));
+            }
+        }
+    }
+    notes.sort_by(|a, b| a.1.onset.0.cmp(&b.1.onset.0).then(a.0.cmp(&b.0)));
+
+    let starts = measure_starts(meter, length);
+    let mut next_start = 0;
+    let mut state: HashMap<(Step, i8), i8> = HashMap::new();
+    let mut plan = HashMap::new();
+    for (_, n) in notes {
+        while next_start < starts.len() && starts[next_start].0 <= n.onset.0 {
+            state.clear();
+            next_start += 1;
+        }
+        let mut per = Vec::with_capacity(n.pitches.len());
+        for p in &n.pitches {
+            let effective = state.get(&(p.step, p.octave)).copied().unwrap_or_else(|| key_alter(key, p.step));
+            if p.alter != effective {
+                per.push(Some(accidental_glyph(p.alter)));
+                state.insert((p.step, p.octave), p.alter);
+            } else {
+                per.push(None);
+            }
+        }
+        plan.insert(n.id, per);
+    }
+    plan
 }
 
 fn flag_glyph(flags: u8, up: bool) -> Glyph {
@@ -984,6 +1117,155 @@ mod tests {
         let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
         // measure start at 4 (skipping 0) + final barline at 8 = 2 barlines
         assert_eq!(sl.barlines.len(), 2);
+    }
+
+    fn staff_keyed(clef: Clef, fifths: i8, notes: Vec<Note>) -> Staff {
+        let mut s = staff_one_voice(clef, notes);
+        s.default_key = KeySignature { fifths };
+        s
+    }
+
+    fn is_accidental(g: Glyph) -> bool {
+        matches!(
+            g,
+            Glyph::AccidentalSharp
+                | Glyph::AccidentalFlat
+                | Glyph::AccidentalNatural
+                | Glyph::AccidentalDoubleSharp
+                | Glyph::AccidentalDoubleFlat
+        )
+    }
+
+    /// Accidental glyphs attached to notes (voice-owned), excluding the
+    /// voice-less key-signature furniture.
+    fn note_accidentals(sl: &StaffLayout) -> Vec<Glyph> {
+        sl.glyphs.iter().filter(|g| g.voice.is_some() && is_accidental(g.glyph)).map(|g| g.glyph).collect()
+    }
+
+    #[test]
+    fn tenor_clef_c4_on_fourth_line_from_bottom() {
+        assert_eq!(pitch_y(Clef::Tenor, p(Step::C, 0, 4)), 1.0);
+        assert_eq!(pitch_y(Clef::Alto, p(Step::C, 0, 4)), 2.0);
+    }
+
+    #[test]
+    fn in_key_sharp_shows_no_accidental() {
+        // F#5 in G major: the key covers it.
+        let n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::F, 1, 5));
+        let sl = layout_staff(&staff_keyed(Clef::Treble, 1, vec![n]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(note_accidentals(&sl), vec![]);
+    }
+
+    #[test]
+    fn out_of_key_natural_shows_natural_glyph() {
+        // F natural in G major needs an explicit natural.
+        let n = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::F, 0, 5));
+        let sl = layout_staff(&staff_keyed(Clef::Treble, 1, vec![n]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(note_accidentals(&sl), vec![Glyph::AccidentalNatural]);
+    }
+
+    #[test]
+    fn accidental_holds_within_measure_and_restates_after_barline() {
+        // C major: F#4 at beat 0 and beat 1 (same bar) then F#4 in bar 2.
+        let notes = vec![
+            Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::F, 1, 4)),
+            Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::F, 1, 4)),
+            Note::single(NoteId(3), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::F, 1, 4)),
+        ];
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, notes), MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+        // one sharp in bar 1 (held for the repeat), restated in bar 2
+        assert_eq!(note_accidentals(&sl), vec![Glyph::AccidentalSharp, Glyph::AccidentalSharp]);
+    }
+
+    #[test]
+    fn accidental_state_is_octave_specific() {
+        // F#4 then F#5 in the same bar: different octaves each need the sharp.
+        let notes = vec![
+            Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::F, 1, 4)),
+            Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::F, 1, 5)),
+        ];
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, notes), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(note_accidentals(&sl).len(), 2);
+    }
+
+    #[test]
+    fn two_voices_share_measure_accidental_state() {
+        let mut voices = IndexMap::new();
+        voices.insert(
+            VoiceId(0),
+            Voice {
+                index: 0,
+                elements: vec![Element::Note(Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::F, 1, 4)))],
+            },
+        );
+        voices.insert(
+            VoiceId(1),
+            Voice {
+                index: 1,
+                elements: vec![Element::Note(Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::F, 1, 4)))],
+            },
+        );
+        let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+        let sl = layout_staff(&staff, MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert_eq!(note_accidentals(&sl).len(), 1, "second voice inherits the bar's F#");
+    }
+
+    #[test]
+    fn key_signature_glyph_positions_treble_and_bass() {
+        // D major (2 sharps) on treble: F# then C# at standard positions.
+        let sl = layout_staff(&staff_keyed(Clef::Treble, 2, vec![]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        let sig: Vec<&GlyphInstance> = sl.glyphs.iter().filter(|g| g.voice.is_none() && is_accidental(g.glyph)).collect();
+        assert_eq!(sig.len(), 2);
+        assert!(sig.iter().all(|g| g.glyph == Glyph::AccidentalSharp));
+        assert_eq!((sig[0].x, sig[0].y), (3.3, 0.0));
+        assert_eq!((sig[1].x, sig[1].y), (3.3 + 1.0, 1.5));
+
+        // Eb major (3 flats) on bass: Bb, Eb, Ab one staff position below treble.
+        let sl = layout_staff(&staff_keyed(Clef::Bass, -3, vec![]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        let sig: Vec<&GlyphInstance> = sl.glyphs.iter().filter(|g| g.voice.is_none() && is_accidental(g.glyph)).collect();
+        assert_eq!(sig.len(), 3);
+        assert!(sig.iter().all(|g| g.glyph == Glyph::AccidentalFlat));
+        let ys: Vec<f32> = sig.iter().map(|g| g.y).collect();
+        assert_eq!(ys, vec![3.0, 1.5, 3.5]);
+    }
+
+    #[test]
+    fn percussion_staff_draws_no_key_signature() {
+        let sl = layout_staff(&staff_keyed(Clef::Percussion, 3, vec![]), MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+        assert!(!sl.glyphs.iter().any(|g| g.voice.is_none() && is_accidental(g.glyph)));
+    }
+
+    #[test]
+    fn gutter_grows_with_widest_key_signature() {
+        use crate::clip::{Part, PartKind};
+        use crate::ids::PartId;
+        let mut parts = IndexMap::new();
+        parts.insert(
+            PartId(1),
+            Part { name: "a".into(), kind: PartKind::Pitched, voice_count: 1, staff: staff_one_voice(Clef::Treble, vec![]) },
+        );
+        parts.insert(
+            PartId(2),
+            Part { name: "b".into(), kind: PartKind::Pitched, voice_count: 1, staff: staff_keyed(Clef::Bass, -4, vec![]) },
+        );
+        let clip = Clip {
+            name: "t".into(),
+            meter_map: MeterMap::default(),
+            length: MusicalDuration::quarters(4),
+            parts,
+            default_binding: vec![],
+        };
+        let l = layout_clip(&clip, &FontMetrics::default());
+        // 4 flats: gutter = 6.0 + 4*KEY_ACC_W + pad
+        assert_eq!(l.spacing.gutter, 6.0 + 4.0 * KEY_ACC_W + KEY_SIG_PAD);
+        // the initial time signature stays aligned across both staves
+        let ts_x = |sl: &StaffLayout| {
+            sl.glyphs.iter().find(|g| g.glyph == Glyph::TimeSig4).map(|g| g.x).unwrap()
+        };
+        assert_eq!(ts_x(&l.staves[0].staff), ts_x(&l.staves[1].staff));
+        // and both staves' first barline shares the shifted gutter
+        assert_eq!(l.staves[0].staff.barlines, l.staves[1].staff.barlines);
+        assert_eq!(l.staves[0].staff.barlines[0], l.spacing.x(MusicalTime::quarters(4)));
     }
 
     #[test]
