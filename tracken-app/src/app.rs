@@ -294,8 +294,9 @@ impl App {
                 // Composition transport: play the whole arrangement.
                 let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
                 match transport_cluster(ui, "comp", "composition", playing) {
-                    TransportAction::Play => self.play_composition(),
-                    TransportAction::Stop => self.stop(),
+                    TransportAction::PlayPause if playing => self.pause(),
+                    TransportAction::PlayPause => self.play_composition(),
+                    TransportAction::Stop => self.pause(),
                     TransportAction::Back => self.transport_skip(-1.0),
                     TransportAction::Forward => self.transport_skip(1.0),
                     TransportAction::None => {}
@@ -532,8 +533,9 @@ impl App {
         // Fragment transport: audition the open clip in isolation.
         let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
         match transport_cluster(ui, "frag", "fragment", playing) {
-            TransportAction::Play => self.play_fragment(),
-            TransportAction::Stop => self.stop(),
+            TransportAction::PlayPause if playing => self.pause(),
+            TransportAction::PlayPause => self.play_fragment(),
+            TransportAction::Stop => self.pause(),
             TransportAction::Back => self.transport_skip(-1.0),
             TransportAction::Forward => self.transport_skip(1.0),
             TransportAction::None => {}
@@ -1496,14 +1498,10 @@ impl App {
         }
     }
 
-    /// Pause; pressing stop while already paused rewinds to the start.
-    fn stop(&mut self) {
+    /// Pause playback in place (the playhead keeps its position).
+    fn pause(&mut self) {
         if let Some(e) = &self.engine {
-            if e.is_playing() {
-                e.stop();
-            } else {
-                e.seek_seconds(0.0);
-            }
+            e.stop();
         }
     }
 
@@ -1523,18 +1521,20 @@ impl App {
         }
     }
 
-    /// While paused in fragment scope, keep the playhead on the edit cursor so
-    /// Play resumes from the last click.
+    /// While paused, keep the playhead on the edit cursor so Play resumes from
+    /// the last click — switching to fragment scope (recompiling the clip)
+    /// when needed. Clicks during playback are left alone.
     fn seek_fragment_to_cursor(&mut self) {
-        if self.play_scope != PlayScope::Fragment {
+        let Some(e) = &self.engine else { return };
+        if e.is_playing() {
             return;
         }
-        if let Some(e) = &self.engine {
-            if !e.is_playing() {
-                let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
-                e.seek_seconds(self.cursor.as_quarters_f64() * 60.0 / bpm);
-            }
+        if self.play_scope != PlayScope::Fragment {
+            self.play_scope = PlayScope::Fragment;
+            e.set_performance(compile_clip(&self.comp, self.clip));
         }
+        let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+        e.seek_seconds(self.cursor.as_quarters_f64() * 60.0 / bpm);
     }
 
     /// Jump the playhead by `dir` bars (-1.0 / +1.0), snapped to >= 0.
@@ -1868,14 +1868,15 @@ fn build_default_layout(ds: imgui::Id, size: [f32; 2]) {
 
 enum TransportAction {
     None,
-    Play,
+    PlayPause,
     Stop,
     Back,
     Forward,
 }
 
-/// An icon transport cluster: back a bar / play / pause-stop / forward a bar.
-/// The third button shows pause while `playing`, else stop (= rewind).
+/// An icon transport cluster: back a bar / play-pause toggle / stop / forward
+/// a bar. The play button morphs into pause while `playing`; stop always
+/// pauses in place.
 fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str, playing: bool) -> TransportAction {
     let mut action = TransportAction::None;
     let mut button = |icon: char, tag: &str, tip: &str, act: TransportAction| {
@@ -1888,10 +1889,13 @@ fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str, playing: bool) -> Tra
         ui.same_line();
     };
     button(fa::ICON_BACKWARD, "rev", "Back one bar", TransportAction::Back);
-    button(fa::ICON_PLAY, "play", &format!("Play {what} (resumes from the playhead)"), TransportAction::Play);
-    let (stop_icon, stop_tip) =
-        if playing { (fa::ICON_PAUSE, "Pause") } else { (fa::ICON_STOP, "Rewind to start") };
-    button(stop_icon, "stop", stop_tip, TransportAction::Stop);
+    let (play_icon, play_tip) = if playing {
+        (fa::ICON_PAUSE, "Pause".to_string())
+    } else {
+        (fa::ICON_PLAY, format!("Play {what} (resumes from the playhead)"))
+    };
+    button(play_icon, "play", &play_tip, TransportAction::PlayPause);
+    button(fa::ICON_STOP, "stop", "Stop (keeps position)", TransportAction::Stop);
     button(fa::ICON_FORWARD, "fwd", "Forward one bar", TransportAction::Forward);
     action
 }
