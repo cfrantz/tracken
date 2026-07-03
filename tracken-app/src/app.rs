@@ -292,7 +292,8 @@ impl App {
                     imgui::WindowFocusedFlags::ROOT_AND_CHILD_WINDOWS,
                 );
                 // Composition transport: play the whole arrangement.
-                match transport_cluster(ui, "comp", "composition") {
+                let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
+                match transport_cluster(ui, "comp", "composition", playing) {
                     TransportAction::Play => self.play_composition(),
                     TransportAction::Stop => self.stop(),
                     TransportAction::Back => self.transport_skip(-1.0),
@@ -529,7 +530,8 @@ impl App {
 
     fn transport_row(&mut self, ui: &imgui::Ui) {
         // Fragment transport: audition the open clip in isolation.
-        match transport_cluster(ui, "frag", "fragment") {
+        let playing = self.engine.as_ref().is_some_and(|e| e.is_playing());
+        match transport_cluster(ui, "frag", "fragment", playing) {
             TransportAction::Play => self.play_fragment(),
             TransportAction::Stop => self.stop(),
             TransportAction::Back => self.transport_skip(-1.0),
@@ -742,6 +744,7 @@ impl App {
                             self.selection.clear();
                         }
                         self.set_cursor_from_x(rel[0]);
+                        self.seek_fragment_to_cursor();
                     }
                 }
                 Interaction::DragNotes { start, cur } => {
@@ -1504,6 +1507,36 @@ impl App {
         }
     }
 
+    /// Seek the engine to quarter-note position `q` on the composition
+    /// timeline, switching to composition scope (recompiling if needed) so a
+    /// following Play resumes from the clicked spot.
+    fn seek_composition_q(&mut self, q: f64) {
+        if self.play_scope != PlayScope::Composition {
+            self.play_scope = PlayScope::Composition;
+            if let Some(e) = &self.engine {
+                e.set_performance(compile(&self.comp));
+            }
+        }
+        let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+        if let Some(e) = &self.engine {
+            e.seek_seconds(q.max(0.0) * 60.0 / bpm);
+        }
+    }
+
+    /// While paused in fragment scope, keep the playhead on the edit cursor so
+    /// Play resumes from the last click.
+    fn seek_fragment_to_cursor(&mut self) {
+        if self.play_scope != PlayScope::Fragment {
+            return;
+        }
+        if let Some(e) = &self.engine {
+            if !e.is_playing() {
+                let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+                e.seek_seconds(self.cursor.as_quarters_f64() * 60.0 / bpm);
+            }
+        }
+    }
+
     /// Jump the playhead by `dir` bars (-1.0 / +1.0), snapped to >= 0.
     fn transport_skip(&mut self, dir: f64) {
         let Some(e) = &self.engine else { return };
@@ -1643,15 +1676,22 @@ impl App {
 
         let mp = ui.io().mouse_pos;
         if ui.is_item_activated() {
-            match self.arr_hit(mp, gx, top, &tracks) {
-                Some((pid, part)) => {
-                    self.arr_selection = Some(pid);
-                    let orig = self.comp.arrangement.placements.get(&pid).map(|p| p.start).unwrap_or(MusicalTime::ZERO);
-                    self.arr_drag = Some(ArrDrag { id: pid, part, orig_start: orig, press: mp, cur: mp });
-                }
-                None => {
-                    self.arr_selection = None;
-                    self.arr_drag = None;
+            if mp[1] < top {
+                // Ruler click: place the composition playhead (grid-snapped).
+                let beats = ((mp[0] - gx - gutter) / beat_px).max(0.0) as f64;
+                let step = self.grid.as_quarters_f64();
+                self.seek_composition_q((beats / step).round() * step);
+            } else {
+                match self.arr_hit(mp, gx, top, &tracks) {
+                    Some((pid, part)) => {
+                        self.arr_selection = Some(pid);
+                        let orig = self.comp.arrangement.placements.get(&pid).map(|p| p.start).unwrap_or(MusicalTime::ZERO);
+                        self.arr_drag = Some(ArrDrag { id: pid, part, orig_start: orig, press: mp, cur: mp });
+                    }
+                    None => {
+                        self.arr_selection = None;
+                        self.arr_drag = None;
+                    }
                 }
             }
         }
@@ -1834,8 +1874,9 @@ enum TransportAction {
     Forward,
 }
 
-/// An icon transport cluster: back a bar / play / stop / forward a bar.
-fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str) -> TransportAction {
+/// An icon transport cluster: back a bar / play / pause-stop / forward a bar.
+/// The third button shows pause while `playing`, else stop (= rewind).
+fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str, playing: bool) -> TransportAction {
     let mut action = TransportAction::None;
     let mut button = |icon: char, tag: &str, tip: &str, act: TransportAction| {
         if ui.button(format!("{icon}##{tag}{id}")) {
@@ -1848,7 +1889,9 @@ fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str) -> TransportAction {
     };
     button(fa::ICON_BACKWARD, "rev", "Back one bar", TransportAction::Back);
     button(fa::ICON_PLAY, "play", &format!("Play {what} (resumes from the playhead)"), TransportAction::Play);
-    button(fa::ICON_STOP, "stop", "Stop (press again to rewind)", TransportAction::Stop);
+    let (stop_icon, stop_tip) =
+        if playing { (fa::ICON_PAUSE, "Pause") } else { (fa::ICON_STOP, "Rewind to start") };
+    button(stop_icon, "stop", stop_tip, TransportAction::Stop);
     button(fa::ICON_FORWARD, "fwd", "Forward one bar", TransportAction::Forward);
     action
 }
