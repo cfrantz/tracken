@@ -17,7 +17,7 @@ use tracken_core::command::{
     SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
     SetPlacementStart,
 };
-use tracken_core::layout::{layout_clip, measure_starts, proportional_x, Layout};
+use tracken_core::layout::{layout_clip, measure_starts, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
 use tracken_core::*;
 use tracken_engine::{soundfont_presets, Engine, PresetInfo};
@@ -760,8 +760,8 @@ impl App {
                         }
                         // each half staff-space of vertical drag = one diatonic step
                         let steps = (-(cur[1] - start[1]) / (0.5 * self.space)).round() as i32;
-                        let dq = tracken_core::x_to_quarters(cur[0] / self.space)
-                            - tracken_core::x_to_quarters(start[0] / self.space);
+                        let dq = self.layout.spacing.quarters_at_x(cur[0] / self.space)
+                            - self.layout.spacing.quarters_at_x(start[0] / self.space);
                         self.apply_drag(steps, dq);
                     } else if let Some(nid) = self.press_note {
                         // a click (no drag): shift toggles, plain selects (already done on press)
@@ -810,7 +810,7 @@ impl App {
     fn draw_overlays(&self, ui: &imgui::Ui, origin: [f32; 2]) {
         let dl = ui.get_window_draw_list();
         let space = self.space;
-        let cx = origin[0] + proportional_x(self.cursor) * space;
+        let cx = origin[0] + self.layout.spacing.x(self.cursor) * space;
         let top = origin[1];
         let bot = origin[1] + self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(4.0) * space;
         dl.add_line([cx, top], [cx, bot], [0.9, 0.8, 0.3, 0.8]).thickness(1.0).build();
@@ -835,7 +835,7 @@ impl App {
             if let Some(e) = &self.engine {
                 let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
                 let q = e.playhead_seconds() * bpm / 60.0;
-                let x = origin[0] + proportional_x(MusicalTime::frac((q * 720.0).round() as i64, 720)) * space;
+                let x = origin[0] + self.layout.spacing.x(MusicalTime::frac((q * 720.0).round() as i64, 720)) * space;
                 let alpha = if e.is_playing() { 0.9 } else { 0.45 };
                 dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, alpha]).thickness(1.5).build();
             }
@@ -885,7 +885,7 @@ impl App {
     }
 
     fn set_cursor_from_x(&mut self, x_px: f32) {
-        let q = tracken_core::x_to_quarters(x_px / self.space).max(0.0);
+        let q = self.layout.spacing.quarters_at_x(x_px / self.space).max(0.0);
         let step = self.grid.as_quarters_f64();
         let snapped = (q / step).round() * step;
         self.cursor = MusicalTime::frac((snapped * 720.0) as i64, 720);

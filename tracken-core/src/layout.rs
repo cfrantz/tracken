@@ -23,9 +23,10 @@ use crate::staff::{Clef, Staff, Voice};
 use crate::timing::{MusicalDuration, MusicalTime};
 
 // Layout constants (staff spaces). Spacing is FIXED-GRID: x is a pure function of
-// onset (`proportional_x`), so notes, rests, barlines, grid, and cursor all share
-// one mapping and never reflow on edit. QUARTER_WIDTH is wide enough that adjacent
-// sixteenths (QUARTER_WIDTH/4 apart) clear a notehead.
+// onset plus furniture widths inserted at measure boundaries (see [`Spacing`]),
+// so notes, rests, barlines, grid, and cursor all share one mapping and never
+// reflow on edit. QUARTER_WIDTH is wide enough that adjacent sixteenths
+// (QUARTER_WIDTH/4 apart) clear a notehead.
 const QUARTER_WIDTH: f32 = 6.0; // horizontal space per quarter note
 const NOTES_START: f32 = 6.0; // x where note content begins (after clef + time signature)
 const STEM_LENGTH: f32 = 3.5;
@@ -201,26 +202,94 @@ pub struct PlacedStaff {
     pub staff: StaffLayout,
 }
 
+/// The horizontal spacing map for a clip: x is a pure function of onset (the
+/// fixed grid) **plus** extra widths inserted at measure boundaries to make room
+/// for furniture (clef/key/meter changes). Owned by [`Layout`] and shared by all
+/// staves so they stay column-aligned; note edits still never reflow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spacing {
+    /// Left gutter before onset 0 (clef + key sig + initial TS). Was NOTES_START.
+    pub gutter: f32,
+    /// (boundary onset, extra width) pairs, sorted by onset; the gap opens at
+    /// that onset and shifts everything at or after it right.
+    pub inserts: Vec<(MusicalTime, f32)>,
+}
+
+impl Spacing {
+    /// Today's fixed grid: gutter 6.0, no inserts.
+    pub fn fixed() -> Self {
+        Spacing { gutter: NOTES_START, inserts: Vec::new() }
+    }
+
+    /// x (staff spaces) for an onset — the single mapping notes, rests,
+    /// barlines, the grid, and the cursor all use.
+    pub fn x(&self, onset: MusicalTime) -> f32 {
+        let mut x = self.gutter + onset.as_quarters_f64() as f32 * QUARTER_WIDTH;
+        for (at, w) in &self.inserts {
+            if *at <= onset {
+                x += w;
+            } else {
+                break;
+            }
+        }
+        x
+    }
+
+    /// Inverse of [`Spacing::x`]: quarter-note position for an x (staff spaces).
+    /// An x inside an inserted gap maps to that gap's boundary onset.
+    pub fn quarters_at_x(&self, x: f32) -> f64 {
+        let mut base = self.gutter;
+        for (at, w) in &self.inserts {
+            let bx = base + at.as_quarters_f64() as f32 * QUARTER_WIDTH;
+            if x < bx {
+                break;
+            }
+            if x < bx + w {
+                return at.as_quarters_f64();
+            }
+            base += w;
+        }
+        ((x - base) / QUARTER_WIDTH) as f64
+    }
+}
+
+impl Default for Spacing {
+    fn default() -> Self {
+        Spacing::fixed()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     pub width: f32,
     pub staves: Vec<PlacedStaff>,
+    /// The onset→x map shared by every staff (and by the app's grid, cursor,
+    /// and click mapping).
+    pub spacing: Spacing,
 }
 
-/// Lay out a whole clip: one staff per part, stacked vertically.
+/// Lay out a whole clip: one staff per part, stacked vertically. Computes ONE
+/// [`Spacing`] for the whole clip (staves must stay column-aligned).
 pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
+    let spacing = Spacing::fixed();
     let mut staves = Vec::new();
     let mut width = 0.0f32;
     for (i, part) in clip.parts.values().enumerate() {
-        let sl = layout_staff(&part.staff, clip.length, &clip.meter_map, m);
+        let sl = layout_staff_in(&part.staff, clip.length, &clip.meter_map, m, &spacing);
         width = width.max(sl.width);
         staves.push(PlacedStaff { y_offset: i as f32 * (STAFF_HEIGHT + STAFF_GAP), staff: sl });
     }
-    Layout { width, staves }
+    Layout { width, staves, spacing }
+}
+
+/// Lay out a single staff with the default fixed-grid spacing (test/standalone
+/// convenience; [`layout_clip`] threads its shared spacing instead).
+pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
+    layout_staff_in(staff, length, meter, m, &Spacing::fixed())
 }
 
 /// Lay out a single staff (clef + all voices) over a clip of `length`.
-pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics) -> StaffLayout {
+fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics, sp: &Spacing) -> StaffLayout {
     let mut glyphs = Vec::new();
     let mut stems = Vec::new();
     let mut ledgers = Vec::new();
@@ -234,7 +303,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
         if pt.pos.0 > length.0 {
             break;
         }
-        let x = if pt.pos == MusicalTime::ZERO { TS_X } else { proportional_x(pt.pos) + 0.4 };
+        let x = if pt.pos == MusicalTime::ZERO { TS_X } else { sp.x(pt.pos) + 0.4 };
         push_time_sig(&mut glyphs, pt.numerator, pt.denominator, x);
     }
 
@@ -244,7 +313,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
 
     for v in &voices {
         for el in &v.elements {
-            let x = proportional_x(el.onset());
+            let x = sp.x(el.onset());
             match el {
                 Element::Rest(r) => {
                     let (glyph, y) = rest_glyph(r.duration);
@@ -323,14 +392,14 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
 
     let end = MusicalTime(length.0);
     // Barlines: each measure start after the first, plus a final barline at the end.
-    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| proportional_x(*s)).collect();
-    barlines.push(proportional_x(end));
+    let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| sp.x(*s)).collect();
+    barlines.push(sp.x(end));
 
     // Auto-derived rests, per voice, filling gaps per the meter.
     let mut rests = Vec::new();
     for v in &voices {
         for (onset, glyph, y) in voice_rests(v, length, meter) {
-            rests.push(GlyphInstance { glyph, x: proportional_x(onset), y, voice: Some(v.index) });
+            rests.push(GlyphInstance { glyph, x: sp.x(onset), y, voice: Some(v.index) });
         }
     }
 
@@ -347,8 +416,8 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
                 continue;
             }
             let (head, _, _, _) = classify(a.duration.0);
-            let x0 = proportional_x(a.onset) + m.notehead_width(head);
-            let x1 = proportional_x(b.onset);
+            let x0 = sp.x(a.onset) + m.notehead_width(head);
+            let x1 = sp.x(b.onset);
             for pa in a.pitches.iter() {
                 if b.pitches.iter().any(|pb| pb.midi() == pa.midi()) {
                     let y = pitch_y(staff.clef, *pa);
@@ -358,19 +427,15 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
         }
     }
 
-    let width = proportional_x(end) + 3.0;
+    let width = sp.x(end) + 3.0;
     StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties }
 }
 
-/// Fixed-grid x (staff spaces) for an onset — the single mapping notes, rests,
-/// barlines, the grid, and the cursor all use.
-pub fn proportional_x(onset: MusicalTime) -> f32 {
+/// Fixed-grid x (staff spaces) for an onset, ignoring inserts (test reference
+/// for [`Spacing::fixed`]).
+#[cfg(test)]
+fn proportional_x(onset: MusicalTime) -> f32 {
     NOTES_START + onset.as_quarters_f64() as f32 * QUARTER_WIDTH
-}
-
-/// Inverse of [`proportional_x`]: quarter-note position for an x (staff spaces).
-pub fn x_to_quarters(x: f32) -> f64 {
-    ((x - NOTES_START) / QUARTER_WIDTH) as f64
 }
 
 /// Vertical position (staff spaces, `y=0` top line) of a pitch in a clef.
@@ -919,6 +984,40 @@ mod tests {
         let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
         // measure start at 4 (skipping 0) + final barline at 8 = 2 barlines
         assert_eq!(sl.barlines.len(), 2);
+    }
+
+    #[test]
+    fn fixed_spacing_matches_proportional_grid() {
+        let sp = Spacing::fixed();
+        for q in [0i64, 1, 3, 7, 16] {
+            let t = MusicalTime::quarters(q);
+            assert_eq!(sp.x(t), proportional_x(t));
+            let back = sp.quarters_at_x(sp.x(t));
+            assert!((back - t.as_quarters_f64()).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn spacing_inserts_shift_and_clamp() {
+        let sp = Spacing {
+            gutter: 6.0,
+            inserts: vec![(MusicalTime::quarters(4), 3.0), (MusicalTime::quarters(8), 2.0)],
+        };
+        // before the first boundary: unshifted
+        assert_eq!(sp.x(MusicalTime::quarters(2)), 6.0 + 2.0 * QUARTER_WIDTH);
+        // at/after boundary 1: shifted by its width
+        assert_eq!(sp.x(MusicalTime::quarters(4)), 6.0 + 4.0 * QUARTER_WIDTH + 3.0);
+        // after both boundaries: cumulative shift
+        assert_eq!(sp.x(MusicalTime::quarters(9)), 6.0 + 9.0 * QUARTER_WIDTH + 5.0);
+        // inverse round-trips through both regions
+        for q in [0.0f64, 3.5, 4.0, 6.0, 8.0, 10.25] {
+            let t = MusicalTime::frac((q * 4.0) as i64, 4);
+            let back = sp.quarters_at_x(sp.x(t));
+            assert!((back - q).abs() < 1e-4, "round-trip at {q}: got {back}");
+        }
+        // x inside the inserted gap clamps to the boundary onset
+        let gap_x = 6.0 + 4.0 * QUARTER_WIDTH + 1.5;
+        assert!((sp.quarters_at_x(gap_x) - 4.0).abs() < 1e-6);
     }
 
     #[test]

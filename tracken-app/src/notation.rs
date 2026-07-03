@@ -3,7 +3,7 @@
 //! applying the Phase-0 SMuFL baseline offset and per-voice colors.
 
 use tracken_core::layout::Layout;
-use tracken_core::{proportional_x, FontMetrics, MusicalDuration, MusicalTime};
+use tracken_core::{FontMetrics, MusicalDuration, MusicalTime};
 
 /// SMuFL/imgui scaling for Leland (see Phase-0 spike): imgui maps the font's
 /// (ascent-descent) span to `size_pixels`, so one staff space needs
@@ -72,7 +72,7 @@ pub fn draw_layout(
             let mut onset = MusicalTime::ZERO;
             let mut guard = 0;
             while guard < 4096 {
-                let xs = proportional_x(onset);
+                let xs = layout.spacing.x(onset);
                 if xs > layout.width {
                     break;
                 }
