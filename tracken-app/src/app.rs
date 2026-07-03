@@ -297,6 +297,7 @@ impl App {
                     TransportAction::PlayPause if playing => self.pause(),
                     TransportAction::PlayPause => self.play_composition(),
                     TransportAction::Stop => self.pause(),
+                    TransportAction::ToStart => self.rewind_to_start(),
                     TransportAction::Back => self.transport_skip(-1.0),
                     TransportAction::Forward => self.transport_skip(1.0),
                     TransportAction::None => {}
@@ -536,6 +537,7 @@ impl App {
             TransportAction::PlayPause if playing => self.pause(),
             TransportAction::PlayPause => self.play_fragment(),
             TransportAction::Stop => self.pause(),
+            TransportAction::ToStart => self.rewind_to_start(),
             TransportAction::Back => self.transport_skip(-1.0),
             TransportAction::Forward => self.transport_skip(1.0),
             TransportAction::None => {}
@@ -1505,6 +1507,13 @@ impl App {
         }
     }
 
+    /// Jump the playhead to the start (playback, if any, continues from 0).
+    fn rewind_to_start(&mut self) {
+        if let Some(e) = &self.engine {
+            e.seek_seconds(0.0);
+        }
+    }
+
     /// Seek the engine to quarter-note position `q` on the composition
     /// timeline, switching to composition scope (recompiling if needed) so a
     /// following Play resumes from the clicked spot.
@@ -1870,13 +1879,14 @@ enum TransportAction {
     None,
     PlayPause,
     Stop,
+    ToStart,
     Back,
     Forward,
 }
 
-/// An icon transport cluster: back a bar / play-pause toggle / stop / forward
-/// a bar. The play button morphs into pause while `playing`; stop always
-/// pauses in place.
+/// An icon transport cluster: to-start / back a bar / play-pause toggle /
+/// stop / forward a bar. The play button morphs into pause while `playing`;
+/// stop always pauses in place.
 fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str, playing: bool) -> TransportAction {
     let mut action = TransportAction::None;
     let mut button = |icon: char, tag: &str, tip: &str, act: TransportAction| {
@@ -1888,6 +1898,7 @@ fn transport_cluster(ui: &imgui::Ui, id: &str, what: &str, playing: bool) -> Tra
         }
         ui.same_line();
     };
+    button(fa::ICON_STEP_BACKWARD, "tostart", "Back to start", TransportAction::ToStart);
     button(fa::ICON_BACKWARD, "rev", "Back one bar", TransportAction::Back);
     let (play_icon, play_tip) = if playing {
         (fa::ICON_PAUSE, "Pause".to_string())
