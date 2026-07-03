@@ -561,6 +561,111 @@ impl Command for SetNote {
     }
 }
 
+fn part_staff(comp: &mut Composition, clip: ClipId, part: PartId) -> &mut crate::staff::Staff {
+    &mut comp
+        .clips
+        .get_mut(&clip)
+        .expect("clip must exist")
+        .parts
+        .get_mut(&part)
+        .expect("part must exist")
+        .staff
+}
+
+/// Set a staff's initial clef.
+#[derive(Debug)]
+pub struct SetClef {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub value: crate::staff::Clef,
+}
+impl Command for SetClef {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        let old = std::mem::replace(&mut staff.clef, self.value);
+        Box::new(SetClef { clip: self.clip, part: self.part, value: old })
+    }
+    fn label(&self) -> String {
+        "Set clef".to_string()
+    }
+}
+
+/// Set a staff's initial key signature.
+#[derive(Debug)]
+pub struct SetKey {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub value: crate::staff::KeySignature,
+}
+impl Command for SetKey {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        let old = std::mem::replace(&mut staff.default_key, self.value);
+        Box::new(SetKey { clip: self.clip, part: self.part, value: old })
+    }
+    fn label(&self) -> String {
+        "Set key".to_string()
+    }
+}
+
+/// Replace a clip's whole meter map (one undo step). The app builds the new
+/// map sorted by pos, deduped, always keeping a point at ZERO — preserving
+/// `meter_at`'s sorted-points assumption, which nothing else enforces.
+#[derive(Debug)]
+pub struct SetMeterMap {
+    pub clip: ClipId,
+    pub value: crate::clip::MeterMap,
+}
+impl Command for SetMeterMap {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let c = comp.clips.get_mut(&self.clip).expect("clip must exist");
+        let old = std::mem::replace(&mut c.meter_map, self.value.clone());
+        Box::new(SetMeterMap { clip: self.clip, value: old })
+    }
+    fn label(&self) -> String {
+        "Set meter".to_string()
+    }
+}
+
+/// Insert a staff event (clef/key change, technique text, raw MIDI) at an exact
+/// index; the caller keeps `staff.events` onset-sorted by computing `at` the
+/// way [`sorted_index`] does for notes.
+#[derive(Debug)]
+pub struct AddStaffEvent {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub at: usize,
+    pub value: crate::staff::StaffEvent,
+}
+impl Command for AddStaffEvent {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        staff.events.insert(self.at, self.value.clone());
+        Box::new(RemoveStaffEvent { clip: self.clip, part: self.part, at: self.at })
+    }
+    fn label(&self) -> String {
+        "Add staff event".to_string()
+    }
+}
+
+/// Remove the staff event at an index; the inverse restores the exact position.
+#[derive(Debug)]
+pub struct RemoveStaffEvent {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub at: usize,
+}
+impl Command for RemoveStaffEvent {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        let value = staff.events.remove(self.at);
+        Box::new(AddStaffEvent { clip: self.clip, part: self.part, at: self.at, value })
+    }
+    fn label(&self) -> String {
+        "Remove staff event".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +890,87 @@ mod tests {
         h.undo(&mut c);
         assert_eq!(c, before);
         assert_eq!(c.arrangement.placements[&pl].bindings[0].part, part);
+    }
+
+    #[test]
+    fn set_clef_and_key_round_trip() {
+        use crate::staff::{Clef, KeySignature};
+        let (mut c, clip, part, _voice) = comp_with_voice();
+        let before = c.clone();
+        let mut h = History::default();
+
+        h.execute(&mut c, Box::new(SetClef { clip, part, value: Clef::Bass }));
+        h.execute(&mut c, Box::new(SetKey { clip, part, value: KeySignature { fifths: -3 } }));
+        let staff = &c.clips[&clip].parts[&part].staff;
+        assert_eq!(staff.clef, Clef::Bass);
+        assert_eq!(staff.default_key.fifths, -3);
+
+        assert!(h.undo(&mut c));
+        assert!(h.undo(&mut c));
+        assert_eq!(c, before);
+
+        assert!(h.redo(&mut c));
+        assert!(h.redo(&mut c));
+        let staff = &c.clips[&clip].parts[&part].staff;
+        assert_eq!(staff.clef, Clef::Bass);
+        assert_eq!(staff.default_key.fifths, -3);
+    }
+
+    #[test]
+    fn set_meter_map_round_trips() {
+        use crate::clip::MeterPoint;
+        let (mut c, clip, _part, _voice) = comp_with_voice();
+        let before = c.clone();
+        let mut h = History::default();
+
+        let new_map = MeterMap {
+            points: vec![
+                MeterPoint { pos: MusicalTime::ZERO, numerator: 4, denominator: 4 },
+                MeterPoint { pos: MusicalTime::quarters(4), numerator: 3, denominator: 4 },
+            ],
+        };
+        h.execute(&mut c, Box::new(SetMeterMap { clip, value: new_map.clone() }));
+        assert_eq!(c.clips[&clip].meter_map, new_map);
+
+        assert!(h.undo(&mut c));
+        assert_eq!(c, before);
+        assert!(h.redo(&mut c));
+        assert_eq!(c.clips[&clip].meter_map, new_map);
+    }
+
+    #[test]
+    fn staff_event_add_remove_preserves_order_on_undo() {
+        use crate::staff::{Clef, KeySignature, StaffEvent, StaffEventKind};
+        let (mut c, clip, part, _voice) = comp_with_voice();
+        let mut h = History::default();
+
+        let ev = |q: i64, kind: StaffEventKind| StaffEvent { onset: MusicalTime::quarters(q), kind };
+        // insert out of order, computing `at` to keep events onset-sorted
+        for e in [
+            ev(0, StaffEventKind::ClefChange(Clef::Bass)),
+            ev(8, StaffEventKind::KeyChange(KeySignature { fifths: 2 })),
+            ev(4, StaffEventKind::TechniqueText("pizz.".into())),
+        ] {
+            let events = &c.clips[&clip].parts[&part].staff.events;
+            let at = events.iter().take_while(|x| x.onset <= e.onset).count();
+            h.execute(&mut c, Box::new(AddStaffEvent { clip, part, at, value: e }));
+        }
+        let onsets: Vec<_> = c.clips[&clip].parts[&part].staff.events.iter().map(|e| e.onset).collect();
+        assert_eq!(onsets, vec![MusicalTime::quarters(0), MusicalTime::quarters(4), MusicalTime::quarters(8)]);
+        let before = c.clone();
+
+        // remove the middle event; undo restores the exact position
+        h.execute(&mut c, Box::new(RemoveStaffEvent { clip, part, at: 1 }));
+        assert_eq!(c.clips[&clip].parts[&part].staff.events.len(), 2);
+        assert!(h.undo(&mut c));
+        assert_eq!(c, before);
+
+        // undo everything -> empty; redo everything (3 adds + the removal) -> [0, 8]
+        while h.undo(&mut c) {}
+        assert!(c.clips[&clip].parts[&part].staff.events.is_empty());
+        while h.redo(&mut c) {}
+        let onsets: Vec<_> = c.clips[&clip].parts[&part].staff.events.iter().map(|e| e.onset).collect();
+        assert_eq!(onsets, vec![MusicalTime::quarters(0), MusicalTime::quarters(8)]);
     }
 
     #[test]
