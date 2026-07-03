@@ -22,9 +22,11 @@ switches articulations — what's missing is rendering and editing UI.
    In playback a dynamic applies **staff-wide** (all voices) from its onset until the
    next dynamic; notes before the first dynamic default to mf (added post-Phase-1 at
    the user's request — `velocity_of` originally read only the note's own marking).
-3. Dynamics render **below the staff at a fixed y**, left-aligned at the notehead x,
-   **voice-tagged** (colored by voice). Collision avoidance (two voices' dynamics at one
-   onset, or very low notes) is out of scope for v1.
+3. Dynamics render **below the staff**, left-aligned at the notehead x, **voice-tagged**
+   (colored by voice), in a default band at DYNAMIC_Y but dropped lower when a
+   below-staff notehead, down-stem, or beam hangs into their column (added post-Phase-1
+   at the user's request). Two voices' dynamics at one onset still overlap — out of
+   scope for v1.
 4. `SlurStart`/`SlurEnd` exist in the model but slur rendering (curves) is **out of
    scope** for this plan entirely.
 5. Playback effects (Phase 2): staccato halves the sounded duration; accent/marcato bump

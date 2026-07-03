@@ -18,7 +18,7 @@ use num_rational::Rational64;
 
 use crate::clip::{Clip, MeterMap};
 use crate::ids::NoteId;
-use crate::note::{Element, Marking, Note};
+use crate::note::{Dynamic, Element, Marking, Note};
 use crate::pitch::{Pitch, Step};
 use crate::smufl::Glyph;
 use crate::staff::{Clef, KeySignature, Staff, Voice};
@@ -50,6 +50,7 @@ const INSERT_LEAD: f32 = 0.4; // pad between a barline and the first change glyp
 const INSERT_TRAIL: f32 = 0.4; // pad between the last change glyph and the notes
 const ITEM_GAP: f32 = 0.3; // gap between change items inside one insert
 const DYNAMIC_Y: f32 = 6.0; // 2 spaces below the bottom line
+const DYNAMIC_CLEAR: f32 = 1.5; // baseline drop below an obstruction (glyph ascent + gap)
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -165,6 +166,17 @@ pub struct TieArc {
     pub y: f32,
     pub up: bool,
     pub voice: u8,
+}
+
+/// Internal: a dynamic marking pending placement — it goes below the staff
+/// only after stems and beams exist, so it can dodge anything hanging lower
+/// into its column.
+struct DynCand {
+    x: f32,
+    nw: f32,
+    bottom: f32, // lowest notehead y (largest)
+    voice: u8,
+    d: Dynamic,
 }
 
 /// Internal: a note that needs a stem, pending beam grouping.
@@ -407,6 +419,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     let mut ledgers = Vec::new();
     let mut hit_rects = Vec::new();
     let mut cands: Vec<StemCand> = Vec::new();
+    let mut dyn_cands: Vec<DynCand> = Vec::new();
 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
     push_key_sig(&mut glyphs, staff.clef, staff.default_key, KEY_SIG_X);
@@ -498,12 +511,8 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         Marking::Dynamic(d) => Some(*d),
                         _ => None,
                     }) {
-                        glyphs.push(GlyphInstance {
-                            glyph: Glyph::dynamic(d),
-                            x,
-                            y: DYNAMIC_Y,
-                            voice: Some(v.index),
-                        });
+                        let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        dyn_cands.push(DynCand { x, nw, bottom, voice: v.index, d });
                     }
 
                     if stemmed {
@@ -545,6 +554,20 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
             emit_single(&cands[i], voice_count, m, &mut stems, &mut glyphs);
         }
         i = j;
+    }
+
+    // Dynamics: below the staff at the notehead x, dropped further when a
+    // below-staff notehead, a down-stem, or a beam hangs into their band.
+    for c in &dyn_cands {
+        let mut floor = c.bottom + 0.5; // the lowest notehead's bottom edge
+        for s in stems.iter().filter(|s| s.x >= c.x - 0.2 && s.x <= c.x + c.nw + 0.2) {
+            floor = floor.max(s.y0.max(s.y1));
+        }
+        for b in beams.iter().filter(|b| b.x1 >= c.x - 0.2 && b.x0 <= c.x + c.nw + 0.2) {
+            floor = floor.max(b.y + 0.4);
+        }
+        let y = (floor + DYNAMIC_CLEAR).max(DYNAMIC_Y);
+        glyphs.push(GlyphInstance { glyph: Glyph::dynamic(c.d), x: c.x, y, voice: Some(c.voice) });
     }
 
     let end = MusicalTime(length.0);
@@ -1619,7 +1642,9 @@ mod tests {
     #[test]
     fn dynamics_are_laid_out_below_staff() {
         use crate::note::{Dynamic, Marking};
-        let mut note1 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        // G4 sits inside the staff with an up-stem: nothing hangs below, so the
+        // dynamic lands in the default band at DYNAMIC_Y.
+        let mut note1 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::G, 0, 4));
         note1.markings.push(Marking::Dynamic(Dynamic::P));
         let note2 = Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::C, 0, 4));
         let staff = staff_one_voice(Clef::Treble, vec![note1, note2]);
@@ -1637,5 +1662,24 @@ mod tests {
             Glyph::DynamicFff | Glyph::DynamicFfff
         )).collect();
         assert_eq!(dynamic_glyphs.len(), 1);
+    }
+
+    #[test]
+    fn dynamics_dodge_low_noteheads_and_down_stems() {
+        use crate::note::{Dynamic, Marking};
+        // C4 hangs below the treble staff (y=5, up-stem): the glyph clears the
+        // notehead's bottom edge (5.5) instead of sitting at DYNAMIC_Y.
+        let mut low = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        low.markings.push(Marking::Dynamic(Dynamic::P));
+        // B4 (y=2) takes a down-stem reaching y=5.5: the glyph clears the stem.
+        let mut stemmed = Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::B, 0, 4));
+        stemmed.markings.push(Marking::Dynamic(Dynamic::F));
+        let staff = staff_one_voice(Clef::Treble, vec![low, stemmed]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+
+        let p_glyph = sl.glyphs.iter().find(|g| g.glyph == Glyph::DynamicP).unwrap();
+        assert_eq!(p_glyph.y, 5.5 + DYNAMIC_CLEAR);
+        let f_glyph = sl.glyphs.iter().find(|g| g.glyph == Glyph::DynamicF).unwrap();
+        assert_eq!(f_glyph.y, 2.0 + STEM_LENGTH + DYNAMIC_CLEAR);
     }
 }
