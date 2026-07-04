@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use tracken_core::perf::BEND_RANGE_SEMITONES;
 use tracken_core::PerfMsg;
 
 /// A playback destination driven from the audio thread. v1 = SoundFont; future
@@ -51,7 +52,15 @@ impl SoundFontBackend {
         let mut file = std::fs::File::open(soundfont)?;
         let sf = Arc::new(rustysynth::SoundFont::new(&mut file)?);
         let settings = rustysynth::SynthesizerSettings::new(sample_rate as i32);
-        let synth = rustysynth::Synthesizer::new(&sf, &settings)?;
+        let mut synth = rustysynth::Synthesizer::new(&sf, &settings)?;
+        for ch in 0..16 {
+            synth.process_midi_message(ch, 0xB0, 101, 0); // RPN MSB: pitch bend range
+            synth.process_midi_message(ch, 0xB0, 100, 0); // RPN LSB: pitch bend range
+            synth.process_midi_message(ch, 0xB0, 6, BEND_RANGE_SEMITONES); // range in semitones
+            synth.process_midi_message(ch, 0xB0, 38, 0);
+            synth.process_midi_message(ch, 0xB0, 101, 127); // RPN MSB null
+            synth.process_midi_message(ch, 0xB0, 100, 127); // RPN LSB null
+        }
         Ok(SoundFontBackend { synth })
     }
 }
@@ -88,6 +97,12 @@ impl Backend for SoundFontBackend {
         for ch in 0..16 {
             self.synth.process_midi_message(ch, 0xB0, 123, 0); // CC123 All Notes Off
             self.synth.process_midi_message(ch, 0xE0, 0, 64); // pitch bend center
+            self.synth.process_midi_message(ch, 0xB0, 101, 0); // RPN MSB: pitch bend range
+            self.synth.process_midi_message(ch, 0xB0, 100, 0); // RPN LSB: pitch bend range
+            self.synth.process_midi_message(ch, 0xB0, 6, BEND_RANGE_SEMITONES); // range in semitones
+            self.synth.process_midi_message(ch, 0xB0, 38, 0);
+            self.synth.process_midi_message(ch, 0xB0, 101, 127); // RPN MSB null
+            self.synth.process_midi_message(ch, 0xB0, 100, 127); // RPN LSB null
         }
     }
 }

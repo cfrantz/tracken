@@ -92,9 +92,11 @@ fn dynamic_velocity(d: Dynamic) -> u8 {
     }
 }
 
-/// cents -> 14-bit pitch bend assuming a +/-2 semitone bend range.
+/// cents -> 14-bit pitch bend assuming a +/-24 semitone bend range.
 fn bend_of(cents: i16) -> i16 {
-    (cents as f64 * 40.96).round().clamp(-8191.0, 8191.0) as i16
+    (cents as f64 * 8192.0 / (crate::perf::BEND_RANGE_SEMITONES as f64 * 100.0))
+        .round()
+        .clamp(-8191.0, 8191.0) as i16
 }
 
 /// Lower one note to backend events on `channel`, applying `transpose`,
@@ -683,5 +685,16 @@ mod tests {
         // Accent note: 80 + 15 = 95.
         // Marcato note: 80 + 25 = 105.
         assert_eq!(velocities, vec![95, 105]);
+    }
+
+    #[test]
+    fn bend_scaling_fits_24_semitones() {
+        assert_eq!(bend_of(2400), 8191);
+        assert_eq!(bend_of(-2400), -8191);
+        assert_eq!(bend_of(2500), 8191);
+        assert_eq!(bend_of(-2500), -8191);
+        assert_eq!(bend_of(100), 341);
+        assert_eq!(bend_of(50), 171);
+        assert_eq!(bend_of(1200), 4096);
     }
 }

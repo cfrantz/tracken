@@ -1459,7 +1459,7 @@ impl App {
             ui.same_line();
             let clear = ui.button("Clear");
             if commit || clear {
-                let cents_val = self.cents_buf.clamp(-200, 200);
+                let cents_val = self.cents_buf.clamp(-2400, 2400);
                 let opt_cents =
                     if clear || cents_val == 0 { None } else { Some(cents_val as i16) };
                 self.apply_cents(opt_cents);

@@ -37,6 +37,9 @@ impl PerfMsg {
     }
 }
 
+/// The RPN range the engine programs; compile scales bends to it.
+pub const BEND_RANGE_SEMITONES: i32 = 24;
+
 /// The output of [`compile`](crate::compile::compile).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Performance {
