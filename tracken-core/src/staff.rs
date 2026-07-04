@@ -115,6 +115,16 @@ pub struct TextEvent {
     pub text_color: Color,
     pub outline_thickness: f32,
     pub leader: bool,
+    /// Leader vertices after the box, as offsets (staff spaces) from the anchor;
+    /// the last is the tip, earlier ones are joints. Empty ⇒ tip at the onset.
+    #[serde(default)]
+    pub leader_points: Vec<[f32; 2]>,
+    /// Leader color; `None` uses the box outline color.
+    #[serde(default)]
+    pub leader_color: Option<Color>,
+    /// Leader thickness; `None` uses `outline_thickness`.
+    #[serde(default)]
+    pub leader_thickness: Option<f32>,
 }
 
 fn default_text_color() -> Color {

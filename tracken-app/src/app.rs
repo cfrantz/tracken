@@ -2230,6 +2230,9 @@ impl App {
             text_color: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             outline_thickness: 1.0,
             leader: true,
+            leader_points: vec![[0.0, 0.0]],
+            leader_color: None,
+            leader_thickness: None,
         };
 
         self.history.begin("Add text event");
@@ -2337,16 +2340,52 @@ impl App {
                     let text_color = [disp.text_color.r, disp.text_color.g, disp.text_color.b, disp.text_color.a];
 
                     if disp.leader {
-                        let pt = if anchor[0] < box_left {
+                        let lc = disp.leader_color.unwrap_or(disp.outline);
+                        let leader_color = [lc.r, lc.g, lc.b, lc.a];
+                        let leader_thick = disp.leader_thickness.unwrap_or(disp.outline_thickness);
+
+                        // Leader vertices (geometry from the model; last = tip,
+                        // earlier = joints; empty ⇒ tip at the onset anchor).
+                        let pts: Vec<[f32; 2]> = if te.leader_points.is_empty() {
+                            vec![anchor]
+                        } else {
+                            te.leader_points
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, p)| {
+                                    let (px, py) = self.effective_leader_point(te.id, idx, *p);
+                                    [anchor[0] + px * space, anchor[1] + py * space]
+                                })
+                                .collect()
+                        };
+                        // Box attach: nearest box edge toward the first vertex.
+                        let first = pts[0];
+                        let attach = if first[0] < box_left {
                             [box_left, box_top + box_h * 0.5]
-                        } else if anchor[0] > box_right {
+                        } else if first[0] > box_right {
                             [box_right, box_top + box_h * 0.5]
-                        } else if anchor[1] < box_top {
+                        } else if first[1] < box_top {
                             [box_left + box_w * 0.5, box_top]
                         } else {
                             [box_left + box_w * 0.5, box_bottom]
                         };
-                        dl.add_line(pt, anchor, outline_color).thickness(disp.outline_thickness).build();
+                        let mut prev = attach;
+                        for p in &pts {
+                            dl.add_line(prev, *p, leader_color).thickness(leader_thick).build();
+                            prev = *p;
+                        }
+                        // Draggable handles at each vertex, only when selected.
+                        if self.selected_text_event == Some(te.id) {
+                            for p in &pts {
+                                dl.add_rect(
+                                    [p[0] - 3.0, p[1] - 3.0],
+                                    [p[0] + 3.0, p[1] + 3.0],
+                                    [0.2, 0.9, 1.0, 1.0],
+                                )
+                                .filled(true)
+                                .build();
+                            }
+                        }
                     }
 
                     dl.add_rect([box_left, box_top], [box_right, box_bottom], bg_color).filled(true).build();
@@ -2378,6 +2417,12 @@ impl App {
             }
         }
         (te.box_dx, te.box_dy)
+    }
+
+    /// Effective offset for leader vertex `index` of event `id`. (Commit 2 makes
+    /// this apply the live drag delta when the vertex is being dragged.)
+    fn effective_leader_point(&self, _id: TextEventId, _index: usize, p: [f32; 2]) -> (f32, f32) {
+        (p[0], p[1])
     }
 
     /// The committed box offset of the text event with `id` (model, not drag).
@@ -2436,6 +2481,8 @@ impl App {
             te.text_color = edit.text_color;
             te.outline_thickness = edit.outline_thickness;
             te.leader = edit.leader;
+            te.leader_color = edit.leader_color;
+            te.leader_thickness = edit.leader_thickness;
         }
         self.history.begin("Edit text event");
         self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
@@ -2512,6 +2559,38 @@ impl App {
 
             if ui.checkbox("Leader line", &mut edit.leader) {
                 commit = true;
+            }
+            if edit.leader {
+                // Override toggle: on ⇒ Some(color/width), off ⇒ None (= outline).
+                let mut override_style = edit.leader_color.is_some() || edit.leader_thickness.is_some();
+                if ui.checkbox("  Override leader color/width", &mut override_style) {
+                    if override_style {
+                        edit.leader_color = Some(edit.outline);
+                        edit.leader_thickness = Some(edit.outline_thickness);
+                    } else {
+                        edit.leader_color = None;
+                        edit.leader_thickness = None;
+                    }
+                    commit = true;
+                }
+                if override_style {
+                    let cur = edit.leader_color.unwrap_or(edit.outline);
+                    let mut lc = [cur.r, cur.g, cur.b, cur.a];
+                    if ui.color_edit4("Leader color", &mut lc) {
+                        edit.leader_color = Some(Color { r: lc[0], g: lc[1], b: lc[2], a: lc[3] });
+                    }
+                    if ui.is_item_deactivated_after_edit() {
+                        commit = true;
+                    }
+                    let mut lw = edit.leader_thickness.unwrap_or(edit.outline_thickness);
+                    ui.set_next_item_width(160.0);
+                    if ui.slider("Leader width", 0.5, 8.0, &mut lw) {
+                        edit.leader_thickness = Some(lw);
+                    }
+                    if ui.is_item_deactivated_after_edit() {
+                        commit = true;
+                    }
+                }
             }
 
             ui.separator();

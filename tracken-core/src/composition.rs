@@ -157,6 +157,9 @@ mod tests {
             text_color: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             outline_thickness: 1.0,
             leader: true,
+            leader_points: vec![[0.0, 0.0]],
+            leader_color: None,
+            leader_thickness: None,
         };
         let staff = Staff {
             clef: Clef::Treble,
