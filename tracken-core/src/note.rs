@@ -5,7 +5,14 @@ use smallvec::{smallvec, SmallVec};
 
 use crate::ids::{ArticulationId, NoteId};
 use crate::pitch::Pitch;
+use crate::staff::TextEvent;
 use crate::timing::{MusicalDuration, MusicalTime};
+
+/// The string a note's cents annotation box displays, derived from its
+/// microtonal offset (e.g. `+37¢`, `-12¢`).
+pub fn cents_label_text(cents: i16) -> String {
+    format!("{cents:+}¢")
+}
 
 /// An element occupying a position in a [`Voice`](crate::staff::Voice): a sounding
 /// note (one or more pitches) or a rest.
@@ -51,6 +58,12 @@ pub struct Note {
     /// (deliberate retrigger/steal). Never applied silently.
     #[serde(default)]
     pub cut_prev: bool,
+    /// Positionable/styleable annotation box for this note's microtonal cents
+    /// offset. Present iff some pitch has a non-zero `cents`. The box's text is
+    /// derived from the cents value (see [`cents_label_text`]); the
+    /// [`TextEvent::text`] field is unused for these boxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cents_label: Option<TextEvent>,
 }
 
 impl Note {
@@ -65,6 +78,7 @@ impl Note {
             articulation: None,
             markings: Vec::new(),
             cut_prev: false,
+            cents_label: None,
         }
     }
 }
@@ -100,4 +114,16 @@ pub enum Dynamic {
     Ff,
     Fff,
     Ffff,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cents_label_text_formats_sign() {
+        assert_eq!(cents_label_text(37), "+37¢");
+        assert_eq!(cents_label_text(-12), "-12¢");
+        assert_eq!(cents_label_text(0), "+0¢");
+    }
 }

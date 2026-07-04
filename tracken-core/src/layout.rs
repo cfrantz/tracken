@@ -52,7 +52,6 @@ const ITEM_GAP: f32 = 0.3; // gap between change items inside one insert
 const DYNAMIC_Y: f32 = 6.0; // 2 spaces below the bottom line
 const DYNAMIC_CLEAR: f32 = 1.5; // baseline drop below an obstruction (glyph ascent + gap)
 const TECH_TEXT_Y: f32 = -2.0; // technique text sits 2 spaces above the top line
-const CENTS_TEXT_Y: f32 = -3.0; // cents labels sit above technique text
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -580,14 +579,9 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         hit_rects.push(HitRect { x, y: y - 0.5, w: nw, h: 1.0, note: n.id });
                     }
 
-                    if let Some(c) = n.pitches.iter().find_map(|p| p.cents.filter(|&c| c != 0)) {
-                        texts.push(TextLabel {
-                            x,
-                            y: CENTS_TEXT_Y,
-                            text: format!("{c:+}¢"),
-                            voice: Some(v.index),
-                        });
-                    }
+                    // Cents (microtonal) annotations are displayed by the app as
+                    // positionable text-event boxes (`Note::cents_label`), not by
+                    // core layout — see docs/plans/pitch-bend-textevent.md.
 
                     if let Some(d) = n.markings.iter().find_map(|m| match m {
                         Marking::Dynamic(d) => Some(*d),
@@ -2312,26 +2306,16 @@ mod tests {
     }
 
     #[test]
-    fn cents_labels() {
+    fn cents_not_in_core_layout() {
+        // Cents annotations are displayed by the app as `Note::cents_label`
+        // boxes; core layout must not emit any `¢` text labels for them.
         let n1 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch { step: Step::C, alter: 0, octave: 4, cents: Some(37) });
-        let n2 = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), Pitch { step: Step::D, alter: 0, octave: 4, cents: None });
-        let n3 = Note::single(NoteId(3), MusicalTime::quarters(2), MusicalDuration::quarters(1), Pitch { step: Step::E, alter: 0, octave: 4, cents: Some(0) });
         let n4 = Note::single(NoteId(4), MusicalTime::quarters(3), MusicalDuration::quarters(1), Pitch { step: Step::F, alter: 0, octave: 4, cents: Some(-12) });
 
-        let staff = staff_one_voice(Clef::Treble, vec![n1, n2, n3, n4]);
+        let staff = staff_one_voice(Clef::Treble, vec![n1, n4]);
         let sl = layout_staff(&staff, MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
 
-        assert_eq!(sl.texts.len(), 2);
-
-        assert_eq!(sl.texts[0].text, "+37¢");
-        assert_eq!(sl.texts[0].voice, Some(0));
-        assert_eq!(sl.texts[0].x, 6.0);
-        assert_eq!(sl.texts[0].y, CENTS_TEXT_Y);
-
-        assert_eq!(sl.texts[1].text, "-12¢");
-        assert_eq!(sl.texts[1].voice, Some(0));
-        assert_eq!(sl.texts[1].x, 6.0 + 3.0 * QUARTER_WIDTH);
-        assert_eq!(sl.texts[1].y, CENTS_TEXT_Y);
+        assert!(!sl.texts.iter().any(|t| t.text.ends_with('¢')));
     }
 
     #[test]

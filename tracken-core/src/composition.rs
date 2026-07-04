@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::arrangement::Arrangement;
 use crate::backend::Backend;
 use crate::clip::Clip;
-use crate::ids::{BackendId, ClipId, IdGen, InstrumentId, TrackId};
+use crate::ids::{BackendId, ClipId, IdGen, InstrumentId, TextEventId, TrackId};
 use crate::instrument::Instrument;
+use crate::note::Element;
+use crate::staff::TextEvent;
 use crate::tempo::TempoMap;
 use crate::timing::Ppq;
 use crate::track::Track;
@@ -54,7 +56,33 @@ impl Composition {
 
     /// Parse from JSON.
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(s)
+        let mut comp: Composition = serde_json::from_str(s)?;
+        comp.migrate_cents_labels();
+        Ok(comp)
+    }
+
+    /// Back-compat: give every non-zero-cents note a default annotation box if
+    /// it lacks one. Old files stored the microtonal offset on the pitch and
+    /// rendered a bare `¢` label in core layout; the box is now the display
+    /// surface, so a loaded note with cents must own a `cents_label`.
+    fn migrate_cents_labels(&mut self) {
+        // Direct field borrows (`self.clips` / `self.ids`) are disjoint, so
+        // minting fresh ids inside the walk is fine.
+        for clip in self.clips.values_mut() {
+            for part in clip.parts.values_mut() {
+                for voice in part.staff.voices.values_mut() {
+                    for el in &mut voice.elements {
+                        if let Element::Note(n) = el {
+                            let has_cents = n.pitches.iter().any(|p| p.cents.is_some_and(|c| c != 0));
+                            if has_cents && n.cents_label.is_none() {
+                                let id: TextEventId = self.ids.fresh();
+                                n.cents_label = Some(TextEvent::default_cents_label(id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -209,6 +237,47 @@ mod tests {
     fn default_round_trip() {
         let c = Composition::new();
         assert_eq!(c, Composition::from_json(&c.to_json().unwrap()).unwrap());
+    }
+
+    /// The first note in `demo`, mutated in place.
+    fn first_note_mut(c: &mut Composition) -> &mut Note {
+        let clip = *c.clips.keys().next().unwrap();
+        let part = *c.clips.get(&clip).unwrap().parts.keys().next().unwrap();
+        let clip = c.clips.get_mut(&clip).unwrap();
+        let voice = clip.parts.get_mut(&part).unwrap().staff.voices.values_mut().next().unwrap();
+        match &mut voice.elements[0] {
+            Element::Note(n) => n,
+            _ => panic!("expected a note"),
+        }
+    }
+
+    #[test]
+    fn cents_label_round_trips() {
+        let mut c = demo();
+        let id: TextEventId = c.ids.fresh();
+        {
+            let n = first_note_mut(&mut c);
+            n.pitches[0].cents = Some(37);
+            let mut label = TextEvent::default_cents_label(id);
+            label.box_dx = 2.0;
+            label.leader = true;
+            n.cents_label = Some(label);
+        }
+        let back = Composition::from_json(&c.to_json().unwrap()).unwrap();
+        assert_eq!(c, back);
+    }
+
+    #[test]
+    fn migration_fills_missing_cents_label() {
+        // An old file: cents on the pitch, but no `cents_label` (skipped when
+        // None). Round-tripping through `from_json` must synthesize one.
+        let mut c = demo();
+        first_note_mut(&mut c).pitches[0].cents = Some(37);
+        let json = c.to_json().unwrap();
+        assert!(!json.contains("cents_label"));
+
+        let mut back = Composition::from_json(&json).unwrap();
+        assert!(first_note_mut(&mut back).cents_label.is_some());
     }
 
     #[test]

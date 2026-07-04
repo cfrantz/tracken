@@ -131,6 +131,30 @@ fn default_text_color() -> Color {
     Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 }
 
+impl TextEvent {
+    /// The default annotation box for a note's cents offset: matches the old
+    /// bare `¢` label (no fill, no outline, no leader, sitting just above the
+    /// onset) so existing scores look unchanged until the box is styled. Its
+    /// `text` is unused — display is derived from the note's cents.
+    pub fn default_cents_label(id: TextEventId) -> Self {
+        TextEvent {
+            id,
+            text: String::new(),
+            box_dx: 0.0,
+            box_dy: -4.0,
+            font_size: 13.0,
+            bg: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+            outline: Color { r: 0.7, g: 0.7, b: 0.78, a: 1.0 },
+            text_color: default_text_color(),
+            outline_thickness: 0.0,
+            leader: false,
+            leader_points: Vec::new(),
+            leader_color: None,
+            leader_thickness: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MidiMessage {
     ControlChange { controller: u8, value: u8 },
