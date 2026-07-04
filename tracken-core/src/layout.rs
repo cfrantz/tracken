@@ -835,9 +835,39 @@ pub fn pitch_y(clef: Clef, pitch: Pitch) -> f32 {
     ref_y - (pitch.diatonic() - ref_dia) as f32 * 0.5
 }
 
+/// Factoring rule for tuplet durations:
+/// Reduces `dur` to lowest terms `p/q`, lets `n` be the odd part of `q`.
+/// If `n == 1`, returns `None`.
+/// Else, returns `Some((n, m))` where `m` is the largest power of two strictly less than `n`.
+/// Non-positive durations return `None`.
+pub fn tuplet_factor(dur: Rational64) -> Option<(u32, u32)> {
+    if *dur.numer() <= 0 {
+        return None;
+    }
+    let mut q = *dur.denom();
+    while q % 2 == 0 {
+        q /= 2;
+    }
+    if q == 1 {
+        None
+    } else {
+        if q > u32::MAX as i64 {
+            return None;
+        }
+        let n = q as u32;
+        let m = 1 << (31 - (n - 1).leading_zeros());
+        Some((n, m))
+    }
+}
+
 /// Notehead glyph, flag count, augmentation dots, and whether the note has a
 /// stem, from a duration in quarter notes.
 pub fn classify(dur: Rational64) -> (Glyph, u8, u8, bool) {
+    let target_dur = if let Some((n, m)) = tuplet_factor(dur) {
+        dur * Rational64::new(n as i64, m as i64)
+    } else {
+        dur
+    };
     let bases: [(Rational64, Glyph, u8, bool); 6] = [
         (Rational64::new(4, 1), Glyph::NoteheadWhole, 0, false),
         (Rational64::new(2, 1), Glyph::NoteheadHalf, 0, true),
@@ -853,7 +883,7 @@ pub fn classify(dur: Rational64) -> (Glyph, u8, u8, bool) {
     ];
     for (base, head, flags, stemmed) in bases {
         for (dots, mult) in dot_mults {
-            if dur == base * mult {
+            if target_dur == base * mult {
                 return (head, flags, dots, stemmed);
             }
         }
@@ -1330,6 +1360,35 @@ mod tests {
         assert_eq!(classify(D::frac(1, 4).0), (Glyph::NoteheadBlack, 2, 0, true)); // sixteenth
         assert_eq!(classify(D::frac(3, 2).0), (Glyph::NoteheadBlack, 0, 1, true)); // dotted quarter
         assert_eq!(classify(D::quarters(3).0), (Glyph::NoteheadHalf, 0, 1, true)); // dotted half
+    }
+
+    #[test]
+    fn tuplet_factoring() {
+        use crate::timing::MusicalDuration as D;
+        assert_eq!(tuplet_factor(D::frac(1, 3).0), Some((3, 2)));
+        assert_eq!(tuplet_factor(D::frac(2, 3).0), Some((3, 2)));
+        assert_eq!(tuplet_factor(D::frac(1, 5).0), Some((5, 4)));
+        assert_eq!(tuplet_factor(D::frac(1, 7).0), Some((7, 4)));
+        assert_eq!(tuplet_factor(D::frac(1, 6).0), Some((3, 2)));
+        assert_eq!(tuplet_factor(D::frac(1, 2).0), None);
+        assert_eq!(tuplet_factor(D::frac(3, 8).0), None);
+    }
+
+    #[test]
+    fn tuplet_classification() {
+        use crate::timing::MusicalDuration as D;
+        // classify(1/3) = (NoteheadBlack, 1 flag, 0 dots, stemmed)
+        assert_eq!(classify(D::frac(1, 3).0), (Glyph::NoteheadBlack, 1, 0, true));
+        // classify(2/3) = (NoteheadBlack, 0 flags, 0 dots, stemmed)
+        assert_eq!(classify(D::frac(2, 3).0), (Glyph::NoteheadBlack, 0, 0, true));
+        // classify(1/5) = (NoteheadBlack, 2 flags, 0 dots, stemmed)
+        assert_eq!(classify(D::frac(1, 5).0), (Glyph::NoteheadBlack, 2, 0, true));
+
+        // Dotted-collapse ambiguity case:
+        // 1/2 * 3/2 * 2/3 = 1/2 -> plain eighth (accepted dotted-collapse ambiguity)
+        let dotted_collapse = Rational64::new(1, 2) * Rational64::new(3, 2) * Rational64::new(2, 3);
+        assert_eq!(dotted_collapse, Rational64::new(1, 2));
+        assert_eq!(classify(dotted_collapse), (Glyph::NoteheadBlack, 1, 0, true));
     }
 
     fn staff_one_voice(clef: Clef, notes: Vec<Note>) -> Staff {
