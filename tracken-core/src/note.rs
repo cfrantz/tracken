@@ -82,6 +82,7 @@ pub enum Marking {
     SlurStart,
     SlurEnd,
     Dynamic(Dynamic),
+    Trill,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

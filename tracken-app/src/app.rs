@@ -977,6 +977,7 @@ impl App {
                 ("Tenuto", Marking::Tenuto),
                 ("Marcato", Marking::Marcato),
                 ("Fermata", Marking::Fermata),
+                ("Trill", Marking::Trill),
             ] {
                 let selected = self.targets_all_have_marking(marking);
                 if ui.menu_item_config(label).selected(selected).build() {

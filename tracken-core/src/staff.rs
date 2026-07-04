@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::VoiceId;
 use crate::note::Element;
+use crate::pitch::Step;
 use crate::timing::MusicalTime;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +58,25 @@ pub struct KeySignature {
     pub fifths: i8,
 }
 
+impl KeySignature {
+    /// The key's base alteration for a step: +1 for sharped steps in sharp
+    /// keys, -1 for flatted steps in flat keys, else 0 (circle-of-fifths
+    /// accidental order).
+    pub fn alter_of(self, step: Step) -> i8 {
+        use crate::pitch::Step::*;
+        const SHARP_ORDER: [Step; 7] = [F, C, G, D, A, E, B];
+        const FLAT_ORDER: [Step; 7] = [B, E, A, D, G, C, F];
+        let n = (self.fifths.unsigned_abs() as usize).min(7);
+        if self.fifths > 0 && SHARP_ORDER[..n].contains(&step) {
+            1
+        } else if self.fifths < 0 && FLAT_ORDER[..n].contains(&step) {
+            -1
+        } else {
+            0
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StaffEvent {
     pub onset: MusicalTime,
@@ -83,4 +103,35 @@ pub enum MidiMessage {
     ProgramChange(u8),
     PitchBend(i16),
     Raw(Vec<u8>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pitch::Step;
+
+    #[test]
+    fn alter_of_cases() {
+        let c_maj = KeySignature { fifths: 0 };
+        assert_eq!(c_maj.alter_of(Step::C), 0);
+        assert_eq!(c_maj.alter_of(Step::F), 0);
+
+        let g_maj = KeySignature { fifths: 1 };
+        assert_eq!(g_maj.alter_of(Step::F), 1);
+        assert_eq!(g_maj.alter_of(Step::C), 0);
+
+        let d_maj = KeySignature { fifths: 2 };
+        assert_eq!(d_maj.alter_of(Step::F), 1);
+        assert_eq!(d_maj.alter_of(Step::C), 1);
+        assert_eq!(d_maj.alter_of(Step::G), 0);
+
+        let f_maj = KeySignature { fifths: -1 };
+        assert_eq!(f_maj.alter_of(Step::B), -1);
+        assert_eq!(f_maj.alter_of(Step::E), 0);
+
+        let bb_maj = KeySignature { fifths: -2 };
+        assert_eq!(bb_maj.alter_of(Step::B), -1);
+        assert_eq!(bb_maj.alter_of(Step::E), -1);
+        assert_eq!(bb_maj.alter_of(Step::A), 0);
+    }
 }

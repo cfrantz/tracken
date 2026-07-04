@@ -15,7 +15,8 @@ use crate::ids::ClipId;
 use crate::instrument::{ArticulationTrigger, Instrument, MidiArticulation};
 use crate::note::{Dynamic, Element, Marking, Note};
 use crate::perf::{PerfEvent, PerfMsg, Performance};
-use crate::staff::StaffEventKind;
+use crate::pitch::diatonic_upper;
+use crate::staff::{KeySignature, StaffEventKind};
 use crate::tempo::{TempoCurve, TempoMap};
 use crate::timing::{MusicalDuration, MusicalTime};
 use crate::track::{Track, TrackBacking};
@@ -115,6 +116,7 @@ pub fn lower_note(
     base: MusicalTime,
     tempo: &TempoMap,
     dynamic: Option<Dynamic>,
+    key: KeySignature,
 ) {
     let on = seconds_at(tempo, base + note.onset);
     let dur = if note.markings.contains(&Marking::Staccato) {
@@ -134,19 +136,51 @@ pub fn lower_note(
         velocity += 25;
     }
     let velocity = velocity.min(127) as u8;
-    for pitch in note.pitches.iter() {
-        let key = (pitch.midi() + transpose as i32).clamp(0, 127) as u8;
-        out.push(PerfEvent {
-            time: on,
-            channel,
-            msg: PerfMsg::Program { bank: program.bank, program: program.program },
-        });
-        // Always (re)state the bend: pitch bend is channel state, so a prior
-        // microtonal note would otherwise offset every note after it.
-        let bend = pitch.cents.map(bend_of).unwrap_or(0);
-        out.push(PerfEvent { time: on, channel, msg: PerfMsg::PitchBend { value: bend } });
-        out.push(PerfEvent { time: on, channel, msg: PerfMsg::NoteOn { key, velocity } });
-        out.push(PerfEvent { time: off, channel, msg: PerfMsg::NoteOff { key } });
+
+    if note.markings.contains(&Marking::Trill) {
+        let seg_len = num_rational::Rational64::new(1, 8);
+        for pitch in note.pitches.iter() {
+            out.push(PerfEvent {
+                time: on,
+                channel,
+                msg: PerfMsg::Program { bank: program.bank, program: program.program },
+            });
+            let bend = pitch.cents.map(bend_of).unwrap_or(0);
+            out.push(PerfEvent { time: on, channel, msg: PerfMsg::PitchBend { value: bend } });
+
+            let upper_pitch = diatonic_upper(*pitch, key);
+            let mut t = note.onset.0;
+            let end_time = note.onset.0 + dur;
+            let mut i = 0;
+            while t < end_time {
+                let seg_onset = t;
+                let seg_end = (t + seg_len).min(end_time);
+                if seg_end <= seg_onset {
+                    break;
+                }
+                let current_pitch = if i % 2 == 1 { upper_pitch } else { *pitch };
+                let k_val = (current_pitch.midi() + transpose as i32).clamp(0, 127) as u8;
+                let seg_on = seconds_at(tempo, base + MusicalTime(seg_onset));
+                let seg_off = seconds_at(tempo, base + MusicalTime(seg_end));
+                out.push(PerfEvent { time: seg_on, channel, msg: PerfMsg::NoteOn { key: k_val, velocity } });
+                out.push(PerfEvent { time: seg_off, channel, msg: PerfMsg::NoteOff { key: k_val } });
+                t = seg_end;
+                i += 1;
+            }
+        }
+    } else {
+        for pitch in note.pitches.iter() {
+            let key_val = (pitch.midi() + transpose as i32).clamp(0, 127) as u8;
+            out.push(PerfEvent {
+                time: on,
+                channel,
+                msg: PerfMsg::Program { bank: program.bank, program: program.program },
+            });
+            let bend = pitch.cents.map(bend_of).unwrap_or(0);
+            out.push(PerfEvent { time: on, channel, msg: PerfMsg::PitchBend { value: bend } });
+            out.push(PerfEvent { time: on, channel, msg: PerfMsg::NoteOn { key: key_val, velocity } });
+            out.push(PerfEvent { time: off, channel, msg: PerfMsg::NoteOff { key: key_val } });
+        }
     }
 }
 
@@ -262,12 +296,28 @@ fn lower_part(
         })
         .collect();
     dyns.sort_by_key(|(t, _)| *t);
+    let mut keys: Vec<(MusicalTime, KeySignature)> = part
+        .staff
+        .events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            StaffEventKind::KeyChange(k) => Some((e.onset, *k)),
+            _ => None,
+        })
+        .collect();
+    keys.sort_by_key(|(t, _)| *t);
     for voice in part.staff.voices.values() {
         let channel = channel_for(track, voice.index);
         for n in merge_tied(&voice.elements) {
             let program = resolve_articulation(&n, &texts, instrument);
             let dynamic = dyns.iter().rev().find(|(t, _)| *t <= n.onset).map(|(_, d)| *d);
-            lower_note(events, &n, channel, transpose, program, track.state.gain, base, &comp.tempo_map, dynamic);
+            let key = keys
+                .iter()
+                .rev()
+                .find(|(t, _)| *t <= n.onset)
+                .map(|(_, k)| *k)
+                .unwrap_or(part.staff.default_key);
+            lower_note(events, &n, channel, transpose, program, track.state.gain, base, &comp.tempo_map, dynamic, key);
         }
     }
 }
@@ -696,5 +746,88 @@ mod tests {
         assert_eq!(bend_of(100), 341);
         assert_eq!(bend_of(50), 171);
         assert_eq!(bend_of(1200), 4096);
+    }
+
+    #[test]
+    fn trill_expansion_cases() {
+        let tempo = TempoMap::default(); // 120 bpm
+        let program = MidiArticulation { bank: 0, program: 0 };
+
+        // Case 1: C4 in C major (fifths = 0)
+        let mut note1 = Note::single(
+            NoteId(1),
+            MusicalTime::quarters(0),
+            MusicalDuration::quarters(1),
+            Pitch::new(Step::C, 0, 4), // C4 (midi 60)
+        );
+        note1.markings.push(Marking::Trill);
+
+        let mut out1 = Vec::new();
+        lower_note(&mut out1, &note1, 0, 0, program, 1.0, MusicalTime::quarters(0), &tempo, None, KeySignature { fifths: 0 });
+
+        // 2 setup events (Program, PitchBend) + 16 NoteOn/NoteOff events (8 segments) = 18 total
+        assert_eq!(out1.len(), 18);
+
+        // Check program and bend
+        assert!(matches!(out1[0].msg, PerfMsg::Program { .. }));
+        assert!(matches!(out1[1].msg, PerfMsg::PitchBend { .. }));
+
+        // Check alternate keys and times
+        let mut last_off = 0.0;
+        for i in 0..8 {
+            let on_idx = 2 + i * 2;
+            let off_idx = on_idx + 1;
+
+            let expected_key = if i % 2 == 1 { 62 } else { 60 };
+            let expected_on = i as f64 * 0.0625;
+            let expected_off = (i + 1) as f64 * 0.0625;
+
+            match &out1[on_idx].msg {
+                PerfMsg::NoteOn { key, velocity } => {
+                    assert_eq!(*key, expected_key);
+                    assert_eq!(*velocity, 80); // default velocity
+                }
+                other => panic!("expected NoteOn, got {:?}", other),
+            }
+            assert_eq!(out1[on_idx].time, expected_on);
+
+            match &out1[off_idx].msg {
+                PerfMsg::NoteOff { key } => {
+                    assert_eq!(*key, expected_key);
+                }
+                other => panic!("expected NoteOff, got {:?}", other),
+            }
+            assert_eq!(out1[off_idx].time, expected_off);
+
+            // Contiguous times check
+            if i > 0 {
+                assert_eq!(out1[on_idx].time, last_off);
+            }
+            last_off = out1[off_idx].time;
+        }
+
+        // Case 2: F#4 in G major (fifths = 1)
+        let mut note2 = Note::single(
+            NoteId(2),
+            MusicalTime::quarters(0),
+            MusicalDuration::quarters(1),
+            Pitch::new(Step::F, 1, 4), // F#4 (midi 66)
+        );
+        note2.markings.push(Marking::Trill);
+
+        let mut out2 = Vec::new();
+        lower_note(&mut out2, &note2, 0, 0, program, 1.0, MusicalTime::quarters(0), &tempo, None, KeySignature { fifths: 1 });
+
+        assert_eq!(out2.len(), 18);
+        for i in 0..8 {
+            let on_idx = 2 + i * 2;
+            let expected_key = if i % 2 == 1 { 67 } else { 66 };
+            match &out2[on_idx].msg {
+                PerfMsg::NoteOn { key, .. } => {
+                    assert_eq!(*key, expected_key);
+                }
+                other => panic!("expected NoteOn, got {:?}", other),
+            }
+        }
     }
 }

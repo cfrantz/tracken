@@ -108,6 +108,28 @@ pub fn spell_midi(midi: i32, key: crate::staff::KeySignature) -> Pitch {
     Pitch::new(step, alter, octave)
 }
 
+/// The next scale degree above `p` in `key` (the trill's upper neighbor):
+/// one diatonic step up, with the key's base alteration for that step.
+pub fn diatonic_upper(p: Pitch, key: crate::staff::KeySignature) -> Pitch {
+    let (next_step, wrap) = match p.step {
+        Step::C => (Step::D, false),
+        Step::D => (Step::E, false),
+        Step::E => (Step::F, false),
+        Step::F => (Step::G, false),
+        Step::G => (Step::A, false),
+        Step::A => (Step::B, false),
+        Step::B => (Step::C, true),
+    };
+    let next_octave = if wrap { p.octave + 1 } else { p.octave };
+    let alter = key.alter_of(next_step);
+    Pitch {
+        step: next_step,
+        alter,
+        octave: next_octave,
+        cents: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +150,32 @@ mod tests {
         assert_eq!(p_sharp.step, Step::G);
         assert_eq!(p_sharp.alter, 1);
         assert_eq!(p_sharp.octave, 4);
+    }
+
+    #[test]
+    fn diatonic_upper_cases() {
+        let c_major = KeySignature { fifths: 0 };
+        let g_major = KeySignature { fifths: 1 };
+
+        let c4 = Pitch::new(Step::C, 0, 4);
+        let d4 = diatonic_upper(c4, c_major);
+        assert_eq!(d4.step, Step::D);
+        assert_eq!(d4.alter, 0);
+        assert_eq!(d4.octave, 4);
+        assert_eq!(d4.midi(), 62);
+
+        let e4 = Pitch::new(Step::E, 0, 4);
+        let f4 = diatonic_upper(e4, c_major);
+        assert_eq!(f4.step, Step::F);
+        assert_eq!(f4.alter, 0);
+        assert_eq!(f4.octave, 4);
+        assert_eq!(f4.midi(), 65);
+
+        let fsharp4 = Pitch::new(Step::F, 1, 4);
+        let g4 = diatonic_upper(fsharp4, g_major);
+        assert_eq!(g4.step, Step::G);
+        assert_eq!(g4.alter, 0);
+        assert_eq!(g4.octave, 4);
+        assert_eq!(g4.midi(), 67);
     }
 }

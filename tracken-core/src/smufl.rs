@@ -71,11 +71,12 @@ pub enum Glyph {
     ArticMarcatoBelow,
     FermataAbove,
     FermataBelow,
+    OrnamentTrill,
 }
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 55] = [
+    pub const ALL: [Glyph; 56] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -131,6 +132,7 @@ impl Glyph {
         Glyph::ArticMarcatoBelow,
         Glyph::FermataAbove,
         Glyph::FermataBelow,
+        Glyph::OrnamentTrill,
     ];
 
     /// The time-signature digit glyph for `d` (0-9).
@@ -224,6 +226,7 @@ impl Glyph {
             ArticMarcatoBelow => '\u{E4AD}',
             FermataAbove => '\u{E4C0}',
             FermataBelow => '\u{E4C1}',
+            OrnamentTrill => '\u{E566}',
         }
     }
 
@@ -286,6 +289,7 @@ impl Glyph {
             ArticMarcatoBelow => "articMarcatoBelow",
             FermataAbove => "fermataAbove",
             FermataBelow => "fermataBelow",
+            OrnamentTrill => "ornamentTrill",
         }
     }
 }

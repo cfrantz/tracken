@@ -178,8 +178,9 @@ fn marking_order(m: &Marking) -> usize {
         Marking::Tenuto => 1,
         Marking::Accent => 2,
         Marking::Marcato => 3,
-        Marking::Fermata => 4,
-        _ => 5,
+        Marking::Trill => 4,
+        Marking::Fermata => 5,
+        _ => 6,
     }
 }
 
@@ -569,7 +570,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                     }
 
                     let artic_markings: Vec<Marking> = n.markings.iter().filter(|m| matches!(m,
-                        Marking::Staccato | Marking::Accent | Marking::Tenuto | Marking::Marcato | Marking::Fermata
+                        Marking::Staccato | Marking::Accent | Marking::Tenuto | Marking::Marcato | Marking::Fermata | Marking::Trill
                     )).copied().collect();
                     if !artic_markings.is_empty() {
                         let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
@@ -641,7 +642,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
         let mut above_markings = Vec::new();
         let mut below_markings = Vec::new();
         for &m in &c.markings {
-            if matches!(m, Marking::Fermata) {
+            if matches!(m, Marking::Fermata | Marking::Trill) {
                 above_markings.push(m);
             } else if up {
                 below_markings.push(m);
@@ -664,6 +665,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                     next_above_y = next_above_y.min(-1.5);
                     Glyph::FermataAbove
                 }
+                Marking::Trill => Glyph::OrnamentTrill,
                 _ => continue,
             };
             glyphs.push(GlyphInstance {
@@ -1099,10 +1101,6 @@ fn accidental_glyph(alter: i8) -> Glyph {
     }
 }
 
-/// Key-signature accidental order around the circle of fifths.
-const SHARP_ORDER: [Step; 7] = [Step::F, Step::C, Step::G, Step::D, Step::A, Step::E, Step::B];
-const FLAT_ORDER: [Step; 7] = [Step::B, Step::E, Step::A, Step::D, Step::G, Step::C, Step::F];
-
 /// Number of accidentals a key signature draws (0..=7).
 fn key_acc_count(key: KeySignature) -> usize {
     (key.fifths.unsigned_abs() as usize).min(7)
@@ -1110,14 +1108,7 @@ fn key_acc_count(key: KeySignature) -> usize {
 
 /// The key's base alteration for a step (+1 in sharp keys' sharped steps, ...).
 fn key_alter(key: KeySignature, step: Step) -> i8 {
-    let n = key_acc_count(key);
-    if key.fifths > 0 && SHARP_ORDER[..n].contains(&step) {
-        1
-    } else if key.fifths < 0 && FLAT_ORDER[..n].contains(&step) {
-        -1
-    } else {
-        0
-    }
+    key.alter_of(step)
 }
 
 /// Horizontal room the key signature needs (0 when nothing is drawn).
@@ -1973,5 +1964,27 @@ mod tests {
         assert_eq!(sl.texts[1].voice, Some(0));
         assert_eq!(sl.texts[1].x, 6.0 + 3.0 * QUARTER_WIDTH);
         assert_eq!(sl.texts[1].y, CENTS_TEXT_Y);
+    }
+
+    #[test]
+    fn trill_glyph_above_staff_both_stems() {
+        use crate::note::Marking;
+
+        // Note 1: C4 (midi 60) -> pitch_y is 5.0. Stem is up. Trill should go Above.
+        let mut note_up = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        note_up.markings.push(Marking::Trill);
+
+        // Note 2: G5 (midi 79) -> pitch_y is 0.5. Stem is down. Trill should go Above.
+        let mut note_down = Note::single(NoteId(2), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::G, 0, 5));
+        note_down.markings.push(Marking::Trill);
+
+        let staff = staff_one_voice(Clef::Treble, vec![note_up, note_down]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+
+        // Find trill glyphs.
+        let trill_up = sl.glyphs.iter().find(|g| g.glyph == Glyph::OrnamentTrill && g.x < 10.0).expect("trill up");
+        let trill_down = sl.glyphs.iter().find(|g| g.glyph == Glyph::OrnamentTrill && g.x > 10.0).expect("trill down");
+        assert_eq!(trill_up.y, -0.75);
+        assert_eq!(trill_down.y, -1.25);
     }
 }
