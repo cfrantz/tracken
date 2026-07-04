@@ -52,6 +52,7 @@ const ITEM_GAP: f32 = 0.3; // gap between change items inside one insert
 const DYNAMIC_Y: f32 = 6.0; // 2 spaces below the bottom line
 const DYNAMIC_CLEAR: f32 = 1.5; // baseline drop below an obstruction (glyph ascent + gap)
 const TECH_TEXT_Y: f32 = -2.0; // technique text sits 2 spaces above the top line
+const CENTS_TEXT_Y: f32 = -3.0; // cents labels sit above technique text
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -255,6 +256,7 @@ pub struct TextLabel {
     pub x: f32,
     pub y: f32,
     pub text: String,
+    pub voice: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -461,6 +463,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     let mut dyn_cands: Vec<DynCand> = Vec::new();
     let mut artic_cands: Vec<ArticCand> = Vec::new();
     let mut stem_dirs: HashMap<(u8, Rational64), bool> = HashMap::new();
+    let mut texts = Vec::new();
 
     glyphs.push(GlyphInstance { glyph: clef_glyph(staff.clef), x: 0.5, y: clef_y(staff.clef), voice: None });
     push_key_sig(&mut glyphs, staff.clef, staff.default_key, KEY_SIG_X);
@@ -546,6 +549,15 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         }
                         ledger_lines(y, x, nw, &mut ledgers);
                         hit_rects.push(HitRect { x, y: y - 0.5, w: nw, h: 1.0, note: n.id });
+                    }
+
+                    if let Some(c) = n.pitches.iter().find_map(|p| p.cents.filter(|&c| c != 0)) {
+                        texts.push(TextLabel {
+                            x,
+                            y: CENTS_TEXT_Y,
+                            text: format!("{c:+}¢"),
+                            voice: Some(v.index),
+                        });
                     }
 
                     if let Some(d) = n.markings.iter().find_map(|m| match m {
@@ -755,10 +767,14 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
             }
         }
     }
-    let texts = texts_by_bar
-        .into_iter()
-        .map(|(b, text)| TextLabel { x: sp.x(MusicalTime(b)), y: TECH_TEXT_Y, text })
-        .collect();
+    for (b, text) in texts_by_bar {
+        texts.push(TextLabel {
+            x: sp.x(MusicalTime(b)),
+            y: TECH_TEXT_Y,
+            text,
+            voice: None,
+        });
+    }
 
     let width = sp.x(end) + 3.0;
     StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties, texts }
@@ -1930,7 +1946,32 @@ mod tests {
         assert_eq!(sl.texts[0].text, "solo");
         assert_eq!(sl.texts[0].x, 6.0);
         assert_eq!(sl.texts[0].y, TECH_TEXT_Y);
+        assert_eq!(sl.texts[0].voice, None);
         assert_eq!(sl.texts[1].text, "arco");
         assert_eq!(sl.texts[1].x, 6.0 + 4.0 * QUARTER_WIDTH);
+        assert_eq!(sl.texts[1].voice, None);
+    }
+
+    #[test]
+    fn cents_labels() {
+        let n1 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch { step: Step::C, alter: 0, octave: 4, cents: Some(37) });
+        let n2 = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), Pitch { step: Step::D, alter: 0, octave: 4, cents: None });
+        let n3 = Note::single(NoteId(3), MusicalTime::quarters(2), MusicalDuration::quarters(1), Pitch { step: Step::E, alter: 0, octave: 4, cents: Some(0) });
+        let n4 = Note::single(NoteId(4), MusicalTime::quarters(3), MusicalDuration::quarters(1), Pitch { step: Step::F, alter: 0, octave: 4, cents: Some(-12) });
+
+        let staff = staff_one_voice(Clef::Treble, vec![n1, n2, n3, n4]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.texts.len(), 2);
+
+        assert_eq!(sl.texts[0].text, "+37¢");
+        assert_eq!(sl.texts[0].voice, Some(0));
+        assert_eq!(sl.texts[0].x, 6.0);
+        assert_eq!(sl.texts[0].y, CENTS_TEXT_Y);
+
+        assert_eq!(sl.texts[1].text, "-12¢");
+        assert_eq!(sl.texts[1].voice, Some(0));
+        assert_eq!(sl.texts[1].x, 6.0 + 3.0 * QUARTER_WIDTH);
+        assert_eq!(sl.texts[1].y, CENTS_TEXT_Y);
     }
 }

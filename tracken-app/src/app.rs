@@ -191,6 +191,7 @@ pub struct App {
     custom_meter_num: i32,
     custom_meter_den: i32,
     technique_buf: String,
+    cents_buf: i32,
     pending_popup: Option<String>,
 
     status: String,
@@ -246,6 +247,7 @@ impl App {
             custom_meter_num: 4,
             custom_meter_den: 4,
             technique_buf: String::new(),
+            cents_buf: 0,
             pending_popup: None,
             status: String::new(),
         };
@@ -974,7 +976,18 @@ impl App {
                     self.toggle_marking(marking);
                 }
             }
+            ui.separator();
+            if ui.menu_item("Pitch offset...") {
+                let cents = self.targets().first().and_then(|&nid| {
+                    self.locate_note(nid).and_then(|(_, _, _, note)| {
+                        note.pitches.first().and_then(|p| p.cents)
+                    })
+                }).unwrap_or(0);
+                self.cents_buf = cents as i32;
+                self.pending_popup = Some("cents_note".into());
+            }
         });
+        self.cents_popup(ui, "cents_note");
     }
 
     fn draw_overlays(&self, ui: &imgui::Ui, origin: [f32; 2]) {
@@ -1413,6 +1426,57 @@ impl App {
                 ui.close_current_popup();
             }
         });
+    }
+
+    /// The cents input popup; opened via `pending_popup` so the
+    /// `open_popup` happens in this window scope (see the field comment).
+    pub(super) fn cents_popup(&mut self, ui: &imgui::Ui, popup_id: &str) {
+        if self.pending_popup.as_deref() == Some(popup_id) {
+            self.pending_popup = None;
+            ui.open_popup(popup_id);
+        }
+        ui.popup(popup_id, || {
+            ui.text("Pitch offset (cents):");
+            ui.set_next_item_width(120.0);
+            ui.input_int("##cents", &mut self.cents_buf).build();
+            let mut commit = ui.is_item_deactivated_after_edit();
+            ui.same_line();
+            if ui.button("Set") {
+                commit = true;
+            }
+            ui.same_line();
+            let clear = ui.button("Clear");
+            if commit || clear {
+                let cents_val = self.cents_buf.clamp(-200, 200);
+                let opt_cents =
+                    if clear || cents_val == 0 { None } else { Some(cents_val as i16) };
+                self.apply_cents(opt_cents);
+                ui.close_current_popup();
+            }
+        });
+    }
+
+    /// Set (or clear, with `None`) the cents offset on every pitch of the
+    /// selected/targeted notes, as one undo step.
+    fn apply_cents(&mut self, cents: Option<i16>) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.history.begin("pitch offset");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                for p in &mut note.pitches {
+                    p.cents = cents;
+                }
+                self.history.execute(
+                    &mut self.comp,
+                    Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }),
+                );
+            }
+        }
+        self.history.commit();
+        self.recompute();
     }
 
     fn pitch_for(&self, semitone: i32) -> Pitch {
