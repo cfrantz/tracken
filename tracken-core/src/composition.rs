@@ -268,6 +268,29 @@ mod tests {
     }
 
     #[test]
+    fn program_change_round_trips() {
+        let mut c = demo();
+        let clip_id = *c.clips.keys().next().unwrap();
+        let part_id = *c.clips.get(&clip_id).unwrap().parts.keys().next().unwrap();
+        let clip = c.clips.get_mut(&clip_id).unwrap();
+        let part = clip.parts.get_mut(&part_id).unwrap();
+        
+        let text_id = c.ids.fresh();
+        part.staff.events.push(StaffEvent {
+            onset: MusicalTime::ZERO,
+            kind: StaffEventKind::ProgramChange {
+                target_voice: Some(0),
+                bank: 1,
+                program: 24,
+                label: TextEvent::default_program_label(text_id),
+            },
+        });
+
+        let back = Composition::from_json(&c.to_json().unwrap()).unwrap();
+        assert_eq!(c, back);
+    }
+
+    #[test]
     fn migration_fills_missing_cents_label() {
         // An old file: cents on the pitch, but no `cents_label` (skipped when
         // None). Round-tripping through `from_json` must synthesize one.

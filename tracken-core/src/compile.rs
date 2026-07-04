@@ -333,6 +333,18 @@ fn lower_part(
         })
         .collect();
     keys.sort_by_key(|(t, _)| *t);
+    let mut progs: Vec<(MusicalTime, Option<u8>, u16, u8)> = part
+        .staff
+        .events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            StaffEventKind::ProgramChange { target_voice, bank, program, .. } => {
+                Some((e.onset, *target_voice, *bank, *program))
+            }
+            _ => None,
+        })
+        .collect();
+    progs.sort_by_key(|(t, ..)| *t);
     for voice in part.staff.voices.values() {
         let channel = channel_for(track, voice.index);
         let merged = merge_tied(&voice.elements);
@@ -343,7 +355,13 @@ fn lower_part(
             } else {
                 None
             };
-            let program = resolve_articulation(n, &texts, instrument);
+            let base_program = resolve_articulation(n, &texts, instrument);
+            let program = progs
+                .iter()
+                .rev()
+                .find(|(t, tv, ..)| *t <= n.onset && (tv.is_none() || *tv == Some(voice.index)))
+                .map(|(_, _, bank, prog)| MidiArticulation { bank: *bank, program: *prog })
+                .unwrap_or(base_program);
             let dynamic = dyns.iter().rev().find(|(t, _)| *t <= n.onset).map(|(_, d)| *d);
             let key = keys
                 .iter()
@@ -415,10 +433,10 @@ mod tests {
     use crate::ids::*;
     use crate::instrument::{Articulation, ArticulationTrigger, Instrument};
     use crate::pitch::{Pitch, Step};
-    use crate::staff::{Staff, Voice};
+    use crate::staff::{Staff, Voice, TextEvent};
     use crate::tempo::TempoPoint;
     use crate::timing::{MusicalDuration, MusicalTime};
-    use crate::track::{ChannelSpec, Track, TrackBacking};
+    use crate::track::{ChannelSpec, Color, Track, TrackBacking, VirtualPolyphonyGroup, VpgMember};
     use indexmap::IndexMap;
 
     #[test]
@@ -700,6 +718,108 @@ mod tests {
         });
         let perf = compile(&c);
         assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 40 });
+    }
+
+    #[test]
+    fn program_change_overrides_after_onset() {
+        let mut c = one_note_comp();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        let voice = part.staff.voices.values_mut().next().unwrap();
+        let note2_id: NoteId = c.ids.fresh();
+        voice.elements.push(Element::Note(Note::single(
+            note2_id,
+            MusicalTime::quarters(2),
+            MusicalDuration::quarters(1),
+            Pitch::new(Step::E, 0, 4),
+        )));
+
+        let text_id: TextEventId = c.ids.fresh();
+        part.staff.events.push(crate::staff::StaffEvent {
+            onset: MusicalTime::quarters(2),
+            kind: StaffEventKind::ProgramChange {
+                target_voice: None,
+                bank: 2,
+                program: 42,
+                label: TextEvent::default_program_label(text_id),
+            },
+        });
+
+        let perf = compile(&c);
+        let prog_events: Vec<(f64, PerfMsg)> = perf
+            .events
+            .iter()
+            .filter(|e| matches!(e.msg, PerfMsg::Program { .. }))
+            .map(|e| (e.time, e.msg.clone()))
+            .collect();
+        
+        assert_eq!(prog_events.len(), 2);
+        assert_eq!(prog_events[0], (0.0, PerfMsg::Program { bank: 0, program: 40 }));
+        assert_eq!(prog_events[1], (1.0, PerfMsg::Program { bank: 2, program: 42 }));
+    }
+
+    #[test]
+    fn program_change_targets_one_voice() {
+        let mut c = one_note_comp();
+        let track_id = *c.tracks.keys().next().unwrap();
+        let track = c.tracks.get_mut(&track_id).unwrap();
+        track.backing = TrackBacking::Vpg(VirtualPolyphonyGroup {
+            members: vec![
+                VpgMember {
+                    channel: ChannelSpec { backend: BackendId(0), midi_channel: 3 },
+                    label: "v0".into(),
+                    color: Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+                    caps: Default::default(),
+                },
+                VpgMember {
+                    channel: ChannelSpec { backend: BackendId(0), midi_channel: 5 },
+                    label: "v1".into(),
+                    color: Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+                    caps: Default::default(),
+                },
+            ],
+        });
+
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        part.voice_count = 2;
+        let voice1_id: VoiceId = c.ids.fresh();
+        part.staff.voices.insert(
+            voice1_id,
+            Voice {
+                index: 1,
+                elements: vec![Element::Note(Note::single(
+                    c.ids.fresh(),
+                    MusicalTime::quarters(0),
+                    MusicalDuration::quarters(1),
+                    Pitch::new(Step::E, 0, 4),
+                ))],
+            },
+        );
+
+        let text_id: TextEventId = c.ids.fresh();
+        part.staff.events.push(crate::staff::StaffEvent {
+            onset: MusicalTime::quarters(0),
+            kind: StaffEventKind::ProgramChange {
+                target_voice: Some(1),
+                bank: 2,
+                program: 42,
+                label: TextEvent::default_program_label(text_id),
+            },
+        });
+
+        let perf = compile(&c);
+        let prog_events: Vec<(u8, PerfMsg)> = perf
+            .events
+            .iter()
+            .filter(|e| matches!(e.msg, PerfMsg::Program { .. }))
+            .map(|e| (e.channel, e.msg.clone()))
+            .collect();
+
+        assert_eq!(prog_events.len(), 2);
+        let chan3_prog = prog_events.iter().find(|(chan, _)| *chan == 3).map(|(_, msg)| msg);
+        let chan5_prog = prog_events.iter().find(|(chan, _)| *chan == 5).map(|(_, msg)| msg);
+        
+        assert_eq!(chan3_prog, Some(&PerfMsg::Program { bank: 0, program: 40 }));
+        assert_eq!(chan5_prog, Some(&PerfMsg::Program { bank: 2, program: 42 }));
     }
 
     #[test]
