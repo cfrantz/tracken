@@ -303,18 +303,19 @@ pub struct Spacing {
     /// (boundary onset, extra width) pairs, sorted by onset; the gap opens at
     /// that onset and shifts everything at or after it right.
     pub inserts: Vec<(MusicalTime, f32)>,
+    pub quarter_width: f32,
 }
 
 impl Spacing {
     /// Today's fixed grid: gutter 6.0, no inserts.
     pub fn fixed() -> Self {
-        Spacing { gutter: NOTES_START, inserts: Vec::new() }
+        Spacing { gutter: NOTES_START, inserts: Vec::new(), quarter_width: QUARTER_WIDTH }
     }
 
     /// x (staff spaces) for an onset — the single mapping notes, rests,
     /// barlines, the grid, and the cursor all use.
     pub fn x(&self, onset: MusicalTime) -> f32 {
-        let mut x = self.gutter + onset.as_quarters_f64() as f32 * QUARTER_WIDTH;
+        let mut x = self.gutter + onset.as_quarters_f64() as f32 * self.quarter_width;
         for (at, w) in &self.inserts {
             if *at <= onset {
                 x += w;
@@ -341,7 +342,7 @@ impl Spacing {
     pub fn quarters_at_x(&self, x: f32) -> f64 {
         let mut base = self.gutter;
         for (at, w) in &self.inserts {
-            let bx = base + at.as_quarters_f64() as f32 * QUARTER_WIDTH;
+            let bx = base + at.as_quarters_f64() as f32 * self.quarter_width;
             if x < bx {
                 break;
             }
@@ -350,7 +351,7 @@ impl Spacing {
             }
             base += w;
         }
-        ((x - base) / QUARTER_WIDTH) as f64
+        ((x - base) / self.quarter_width) as f64
     }
 }
 
@@ -449,7 +450,7 @@ fn boundary_inserts<'a>(
 /// [`Spacing`] for the whole clip (staves must stay column-aligned): the gutter
 /// grows to fit the widest key signature across staves, and measure boundaries
 /// with clef/key/meter changes get insert room shared by every staff.
-pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
+pub fn layout_clip(clip: &Clip, m: &FontMetrics, h_scale: f32) -> Layout {
     let key_w = clip
         .parts
         .values()
@@ -458,6 +459,7 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics) -> Layout {
     let spacing = Spacing {
         gutter: NOTES_START + key_w + initial_ts_extra(&clip.meter_map),
         inserts: boundary_inserts(clip.parts.values().map(|p| &p.staff), &clip.meter_map, clip.length),
+        quarter_width: QUARTER_WIDTH * h_scale,
     };
     let mut staves = Vec::new();
     let mut width = 0.0f32;
@@ -475,6 +477,7 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
     let spacing = Spacing {
         gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key) + initial_ts_extra(meter),
         inserts: boundary_inserts(std::iter::once(staff), meter, length),
+        quarter_width: QUARTER_WIDTH,
     };
     layout_staff_in(staff, length, meter, m, &spacing)
 }
@@ -1747,6 +1750,7 @@ mod tests {
         let spacing = Spacing {
             gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key) + initial_ts_extra(&MeterMap::default()),
             inserts: boundary_inserts(std::iter::once(&staff), &MeterMap::default(), D::quarters(1)),
+            quarter_width: QUARTER_WIDTH,
         };
         let expected_x = spacing.x(T::frac(1, 3));
         assert!((sl.rests[0].x - expected_x).abs() < 1e-3);
@@ -1766,6 +1770,7 @@ mod tests {
         let spacing2 = Spacing {
             gutter: NOTES_START + key_sig_width(staff2.clef, staff2.default_key) + initial_ts_extra(&MeterMap::default()),
             inserts: boundary_inserts(std::iter::once(&staff2), &MeterMap::default(), D::quarters(1)),
+            quarter_width: QUARTER_WIDTH,
         };
         let expected_x2 = spacing2.x(T::frac(1, 5));
         assert!((sl2.rests[0].x - expected_x2).abs() < 1e-3);
@@ -1915,7 +1920,7 @@ mod tests {
             parts,
             default_binding: vec![],
         };
-        let l = layout_clip(&clip, &FontMetrics::default());
+        let l = layout_clip(&clip, &FontMetrics::default(), 1.0);
         // 4 flats: gutter = 6.0 + 4*KEY_ACC_W + pad
         assert_eq!(l.spacing.gutter, 6.0 + 4.0 * KEY_ACC_W + KEY_SIG_PAD);
         // the initial time signature stays aligned across both staves
@@ -2047,6 +2052,7 @@ mod tests {
         let sp = Spacing {
             gutter: NOTES_START,
             inserts: boundary_inserts(std::iter::once(&staff), &meter, length),
+            quarter_width: QUARTER_WIDTH,
         };
         let sl = layout_staff(&staff, length, &meter, &FontMetrics::default());
         // hit-rect x agrees with the spacing on both sides of the insert, and
@@ -2074,6 +2080,7 @@ mod tests {
         let sp = Spacing {
             gutter: 6.0,
             inserts: vec![(MusicalTime::quarters(4), 3.0), (MusicalTime::quarters(8), 2.0)],
+            quarter_width: QUARTER_WIDTH,
         };
         // before the first boundary: unshifted
         assert_eq!(sp.x(MusicalTime::quarters(2)), 6.0 + 2.0 * QUARTER_WIDTH);
@@ -2090,6 +2097,65 @@ mod tests {
         // x inside the inserted gap clamps to the boundary onset
         let gap_x = 6.0 + 4.0 * QUARTER_WIDTH + 1.5;
         assert!((sp.quarters_at_x(gap_x) - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn custom_spacing_density() {
+        // (a) a Spacing with quarter_width: 12.0 places x(quarters(1)) a gutter-relative 12.0 apart (not 6.0)
+        // and quarters_at_x inverts it exactly
+        let sp = Spacing {
+            gutter: 10.0,
+            inserts: Vec::new(),
+            quarter_width: 12.0,
+        };
+        assert_eq!(sp.x(MusicalTime::quarters(1)), 10.0 + 12.0);
+        let back = sp.quarters_at_x(sp.x(MusicalTime::quarters(1)));
+        assert!((back - 1.0).abs() < 1e-6);
+
+        // (b) layout_clip(&clip, m, 2.0) yields note x-positions stretched vs layout_clip(&clip, m, 1.0),
+        // with unchanged notehead glyphs.
+        use crate::clip::{Clip, Part, PartKind};
+        use crate::ids::PartId;
+
+        let note = Note::single(NoteId(1), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::C, 0, 5));
+        let staff = staff_one_voice(Clef::Treble, vec![note]);
+        let mut parts = IndexMap::new();
+        parts.insert(
+            PartId(1),
+            Part { name: "a".into(), kind: PartKind::Pitched, voice_count: 1, staff },
+        );
+        let clip = Clip {
+            name: "t".into(),
+            meter_map: MeterMap::default(),
+            length: MusicalDuration::quarters(4),
+            parts,
+            default_binding: vec![],
+        };
+
+        let m = FontMetrics::default();
+        let l1 = layout_clip(&clip, &m, 1.0);
+        let l2 = layout_clip(&clip, &m, 2.0);
+
+        // Compare note positions. Let's find notehead glyphs.
+        let noteheads1: Vec<&GlyphInstance> = l1.staves[0].staff.glyphs.iter()
+            .filter(|g| g.glyph == Glyph::NoteheadBlack)
+            .collect();
+        let noteheads2: Vec<&GlyphInstance> = l2.staves[0].staff.glyphs.iter()
+            .filter(|g| g.glyph == Glyph::NoteheadBlack)
+            .collect();
+
+        assert_eq!(noteheads1.len(), 1);
+        assert_eq!(noteheads2.len(), 1);
+
+        // Stretch vs default: notehead 2 is further right than notehead 1
+        // (its distance from the gutter should be twice as large)
+        let dx1 = noteheads1[0].x - l1.spacing.gutter;
+        let dx2 = noteheads2[0].x - l2.spacing.gutter;
+
+        assert!((dx2 - dx1 * 2.0).abs() < 1e-4);
+
+        // Glyph choice remains identical
+        assert_eq!(noteheads1[0].glyph, noteheads2[0].glyph);
     }
 
     #[test]

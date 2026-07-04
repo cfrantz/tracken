@@ -147,6 +147,7 @@ pub struct App {
     metrics: FontMetrics,
     leland: imgui::FontId,
     space: f32,
+    h_spacing: f32,
     palette: VoicePalette,
     engine: Option<Engine>,
     /// Fallback .sf2 when the composition names no backend (also File > New's).
@@ -210,7 +211,7 @@ impl App {
         let clip = *comp.clips.keys().next().unwrap();
         let active_part = *comp.clips[&clip].parts.keys().next().unwrap();
         let rename_buf = comp.clips[&clip].name.clone();
-        let layout = layout_clip(&comp.clips[&clip], &metrics);
+        let layout = layout_clip(&comp.clips[&clip], &metrics, 1.0);
 
         let mut app = App {
             comp,
@@ -222,6 +223,7 @@ impl App {
             metrics,
             leland,
             space,
+            h_spacing: 1.0,
             palette: VoicePalette::default_palette(),
             engine: None,
             default_soundfont: soundfont.to_path_buf(),
@@ -525,7 +527,7 @@ impl App {
             }
         }
         if let Some(clip) = self.comp.clips.get(&self.clip) {
-            self.layout = layout_clip(clip, &self.metrics);
+            self.layout = layout_clip(clip, &self.metrics, self.h_spacing);
         }
         self.open_clips = self.comp.clips.keys().copied().collect();
         // Every clip gets a tab, but the first stays selected (AUTO_SELECT_NEW_TABS
@@ -556,7 +558,7 @@ impl App {
         // mid-playback cuts every sounding note (follow-mode switches tabs
         // while the arrangement plays).
         if let Some(clip) = self.comp.clips.get(&self.clip) {
-            self.layout = layout_clip(clip, &self.metrics);
+            self.layout = layout_clip(clip, &self.metrics, self.h_spacing);
         }
         if self.play_scope == PlayScope::Fragment {
             if let Some(e) = &self.engine {
@@ -817,6 +819,14 @@ impl App {
                     self.show_grid = true;
                 }
             }
+        }
+
+        ui.same_line();
+        ui.text("Spacing:");
+        ui.same_line();
+        ui.set_next_item_width(100.0);
+        if ui.slider("##hspace", 0.5, 3.0, &mut self.h_spacing) {
+            self.recompute();
         }
 
         // Active voice selector (voices of the active part).
@@ -2179,7 +2189,7 @@ impl App {
 
     fn recompute(&mut self) {
         if let Some(clip) = self.comp.clips.get(&self.clip) {
-            self.layout = layout_clip(clip, &self.metrics);
+            self.layout = layout_clip(clip, &self.metrics, self.h_spacing);
         }
         if let Some(e) = &self.engine {
             let perf = match self.play_scope {
