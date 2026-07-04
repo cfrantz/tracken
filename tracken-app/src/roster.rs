@@ -227,7 +227,7 @@ impl App {
                     }
                     ui.same_line();
                     let mut ch = m.channel.midi_channel as i32;
-                    ui.set_next_item_width(70.0);
+                    ui.set_next_item_width(100.0);
                     ui.input_int(format!("##ch{i}"), &mut ch).build();
                     if ui.is_item_deactivated_after_edit() {
                         let mut t = track.clone();
