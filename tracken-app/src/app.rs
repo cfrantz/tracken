@@ -160,6 +160,7 @@ pub struct App {
     active_voice: u8,
     duration: MusicalDuration,
     dots: u8,
+    tuplet: Option<(u32, u32)>,
     grid: MusicalDuration,
     base_octave: i8,
     show_rests: bool,
@@ -192,6 +193,7 @@ pub struct App {
     custom_meter_den: i32,
     technique_buf: String,
     cents_buf: i32,
+    tuplet_num_buf: i32,
     pending_popup: Option<String>,
 
     status: String,
@@ -224,6 +226,7 @@ impl App {
             active_voice: 0,
             duration: MusicalDuration::quarters(1),
             dots: 0,
+            tuplet: None,
             grid: MusicalDuration::quarters(1),
             base_octave: 4,
             show_rests: true,
@@ -248,6 +251,7 @@ impl App {
             custom_meter_den: 4,
             technique_buf: String::new(),
             cents_buf: 0,
+            tuplet_num_buf: 3,
             pending_popup: None,
             status: String::new(),
         };
@@ -333,7 +337,7 @@ impl App {
             ui.separator();
             self.editor_body(ui);
             ui.text_disabled(&self.status);
-            ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
+            ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  . = dots  |  , = tuplet  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
         });
 
         // The closure below only runs while the Arranger is visible; default to
@@ -540,7 +544,12 @@ impl App {
             2 => MusicalDuration::frac(7, 4),
             _ => MusicalDuration::frac(1, 1),
         };
-        MusicalDuration(self.duration.0 * mult.0)
+        let base_dot = MusicalDuration(self.duration.0 * mult.0);
+        if let Some((n, m)) = self.tuplet {
+            MusicalDuration::frac(*base_dot.0.numer() * m as i64, *base_dot.0.denom() * n as i64)
+        } else {
+            base_dot
+        }
     }
 
     fn new_clip(&mut self) {
@@ -646,6 +655,63 @@ impl App {
         if selected_button(ui, dot_label, self.dots > 0) {
             self.set_dots((self.dots + 1) % 3);
         }
+
+        ui.same_line();
+        if selected_button(ui, "3", self.tuplet == Some((3, 2))) {
+            if self.tuplet == Some((3, 2)) {
+                self.set_tuplet(None);
+            } else {
+                self.set_tuplet(Some((3, 2)));
+            }
+        }
+        ui.same_line();
+        if selected_button(ui, "5", self.tuplet == Some((5, 4))) {
+            if self.tuplet == Some((5, 4)) {
+                self.set_tuplet(None);
+            } else {
+                self.set_tuplet(Some((5, 4)));
+            }
+        }
+        ui.same_line();
+        if selected_button(ui, "7", self.tuplet == Some((7, 4))) {
+            if self.tuplet == Some((7, 4)) {
+                self.set_tuplet(None);
+            } else {
+                self.set_tuplet(Some((7, 4)));
+            }
+        }
+        ui.same_line();
+        if ui.button("n:m") {
+            self.pending_popup = Some("custom_tuplet".into());
+        }
+
+        if self.pending_popup.as_deref() == Some("custom_tuplet") {
+            self.pending_popup = None;
+            ui.open_popup("custom_tuplet");
+        }
+        ui.popup("custom_tuplet", || {
+            ui.text("Custom Tuplet:");
+            ui.input_int("n", &mut self.tuplet_num_buf).build();
+            self.tuplet_num_buf = self.tuplet_num_buf.clamp(2, 15);
+
+            let n = self.tuplet_num_buf as u32;
+            let mut m = 1;
+            while m < n {
+                m *= 2;
+            }
+            m /= 2;
+
+            ui.text(format!("Ratio: {}:{}", n, m));
+
+            if ui.button("OK") {
+                self.set_tuplet(Some((n, m)));
+                ui.close_current_popup();
+            }
+            ui.same_line();
+            if ui.button("Cancel") {
+                ui.close_current_popup();
+            }
+        });
 
         ui.same_line();
         ui.text("  Grid:");
@@ -1031,7 +1097,7 @@ impl App {
             if let Some(e) = &self.engine {
                 let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
                 let q = e.playhead_seconds() * bpm / 60.0;
-                let x = origin[0] + self.layout.spacing.x(MusicalTime::frac((q * 720.0).round() as i64, 720)) * space;
+                let x = origin[0] + self.layout.spacing.x(MusicalTime::frac((q * 5040.0).round() as i64, 5040)) * space;
                 let alpha = if e.is_playing() { 0.9 } else { 0.45 };
                 dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, alpha]).thickness(1.5).build();
             }
@@ -1082,9 +1148,9 @@ impl App {
 
     fn set_cursor_from_x(&mut self, x_px: f32) {
         let q = self.layout.spacing.quarters_at_x(x_px / self.space).max(0.0);
-        let step = self.grid.as_quarters_f64();
+        let step = self.effective_grid().as_quarters_f64();
         let snapped = (q / step).round() * step;
-        self.cursor = MusicalTime::frac((snapped * 720.0) as i64, 720);
+        self.cursor = MusicalTime::frac((snapped * 5040.0).round() as i64, 5040);
     }
 
     /// Move the cursor onto a clicked note (set onset/part/voice to it).
@@ -1159,6 +1225,16 @@ impl App {
 
         if ui.is_key_pressed_no_repeat(Key::Period) {
             self.set_dots((self.dots + 1) % 3);
+        }
+
+        if ui.is_key_pressed_no_repeat(Key::Comma) {
+            let next_tuplet = match self.tuplet {
+                None => Some((3, 2)),
+                Some((3, 2)) => Some((5, 4)),
+                Some((5, 4)) => Some((7, 4)),
+                _ => None,
+            };
+            self.set_tuplet(next_tuplet);
         }
 
         if ui.is_key_pressed_no_repeat(Key::UpArrow) {
@@ -1644,6 +1720,19 @@ impl App {
         self.apply_duration();
     }
 
+    fn set_tuplet(&mut self, tuplet: Option<(u32, u32)>) {
+        self.tuplet = tuplet;
+        self.apply_duration();
+    }
+
+    fn effective_grid(&self) -> MusicalDuration {
+        if let Some((n, m)) = self.tuplet {
+            MusicalDuration::frac(*self.grid.0.numer() * m as i64, *self.grid.0.denom() * n as i64)
+        } else {
+            self.grid
+        }
+    }
+
     fn set_duration(&mut self, dur: MusicalDuration) {
         self.duration = dur;
         self.apply_duration();
@@ -1782,12 +1871,12 @@ impl App {
         if self.selection.is_empty() {
             return;
         }
-        let step = self.grid.as_quarters_f64();
+        let step = self.effective_grid().as_quarters_f64();
         let dq = if step > 0.0 { (dq_quarters / step).round() * step } else { dq_quarters };
         if steps == 0 && dq.abs() < 1e-9 {
             return;
         }
-        let dq_rat = MusicalTime::frac((dq * 720.0).round() as i64, 720).0;
+        let dq_rat = MusicalTime::frac((dq * 5040.0).round() as i64, 5040).0;
         let items: Vec<(PartId, VoiceId, Note)> = self
             .selection
             .iter()
@@ -1925,12 +2014,12 @@ impl App {
         if forward {
             match bounds.iter().find(|o| **o > self.cursor) {
                 Some(next) => self.cursor = *next,
-                None => self.cursor = self.cursor + self.grid,
+                None => self.cursor = self.cursor + self.effective_grid(),
             }
         } else if let Some(prev) = bounds.iter().rev().find(|o| **o < self.cursor) {
             self.cursor = *prev;
         } else {
-            let back = MusicalTime(self.cursor.0 - self.grid.0);
+            let back = MusicalTime(self.cursor.0 - self.effective_grid().0);
             self.cursor = if back < MusicalTime::ZERO { MusicalTime::ZERO } else { back };
         }
     }
@@ -2091,7 +2180,7 @@ impl App {
                 .clips
                 .get(&self.clip)
                 .map(|c| {
-                    let pos = MusicalTime::frac((cur_q * 720.0).round() as i64, 720);
+                    let pos = MusicalTime::frac((cur_q * 5040.0).round() as i64, 5040);
                     MusicalDuration(c.meter_map.measure_len_at(pos.0)).as_quarters_f64()
                 })
                 .unwrap_or(4.0),
@@ -2209,7 +2298,7 @@ impl App {
                     let beats = ((mx - gx - gutter) / beat_px).max(0.0) as f64;
                     let step = self.grid.as_quarters_f64();
                     let snapped = (beats / step).round() * step;
-                    let start = MusicalTime::frac((snapped * 720.0).round() as i64, 720);
+                    let start = MusicalTime::frac((snapped * 5040.0).round() as i64, 5040);
                     self.arr_place_clip_at(ClipId(pod.data), start);
                 }
             }
@@ -2248,7 +2337,7 @@ impl App {
                     let step = self.grid.as_quarters_f64();
                     let snapped = ((dx / ARR_BEAT_PX) as f64 / step).round() * step;
                     let new_q = (d.orig_start.as_quarters_f64() + snapped).max(0.0);
-                    let new_start = MusicalTime::frac((new_q * 720.0).round() as i64, 720);
+                    let new_start = MusicalTime::frac((new_q * 5040.0).round() as i64, 5040);
                     let start_changed = new_start != d.orig_start;
 
                     let lane = (((d.cur[1] - top) / ARR_LANE_H).floor() as i32).clamp(0, tracks.len() as i32 - 1) as usize;
