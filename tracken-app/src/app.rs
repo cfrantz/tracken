@@ -116,6 +116,31 @@ enum Interaction {
     DragLeaderPoint { id: TextEventId, index: usize, start: [f32; 2], cur: [f32; 2], orig: [f32; 2] },
 }
 
+/// Where a `TextEvent` lives in the model — the two overlay-editable owners.
+/// Both are keyed on the event's `TextEventId`; the owner only drives how a
+/// mutation is committed (a staff event vs. the note's `cents_label`).
+#[derive(Clone, Copy)]
+enum TeOwner {
+    Staff { part: PartId, at: usize },
+    Note { part: PartId, voice: VoiceId, note: NoteId },
+}
+
+/// A text event collected for the overlay: an owned snapshot with everything
+/// needed to place, hit-test, draw, and route edits for it — whether it is a
+/// free staff text event or a note's derived cents annotation.
+struct TeInstance {
+    te: TextEvent,
+    /// Displayed string. Equals `te.text` for staff events; derived from the
+    /// note's cents for `cents_label` boxes (whose `te.text` is empty).
+    display: String,
+    /// True for cents boxes: text is derived and not panel-editable.
+    derived_text: bool,
+    onset: MusicalTime,
+    /// Index into `self.layout.staves` (the owning part's staff).
+    staff_index: usize,
+    owner: TeOwner,
+}
+
 /// A placement segment being dragged in the arranger (horizontal = time, vertical
 /// = remap the grabbed part to another track lane).
 #[derive(Clone, Copy)]
@@ -2262,57 +2287,40 @@ impl App {
         self.recompute();
     }
 
+    /// Delete a selected text event. Only free staff text events are deletable;
+    /// a note's cents annotation is not — clearing the note's cents (set to 0)
+    /// removes the box instead (see the inspector), so Delete is a no-op there.
     fn delete_text_event(&mut self, te_id: TextEventId) {
-        let clip_id = self.clip;
-        let Some(clip) = self.comp.clips.get(&clip_id) else { return; };
-
-        let mut found = None;
-        for (part_id, part) in &clip.parts {
-            if let Some(at) = part.staff.events.iter().position(|x| matches!(&x.kind, StaffEventKind::Text(te) if te.id == te_id)) {
-                found = Some((*part_id, at));
-                break;
-            }
-        }
-
-        if let Some((part, at)) = found {
-            self.history.begin("Delete text event");
-            self.history.execute(&mut self.comp, Box::new(RemoveStaffEvent { clip: clip_id, part, at }));
-            self.history.commit();
-            self.recompute();
-        }
+        let Some((TeOwner::Staff { part, at }, _)) = self.find_text_event(te_id) else { return };
+        self.history.begin("Delete text event");
+        self.history.execute(&mut self.comp, Box::new(RemoveStaffEvent { clip: self.clip, part, at }));
+        self.history.commit();
+        self.recompute();
     }
 
     fn text_event_at(&self, ui: &imgui::Ui, pos: [f32; 2]) -> Option<TextEventId> {
-        let clip_id = self.clip;
-        let clip = self.comp.clips.get(&clip_id)?;
         let space = self.space;
-
-        for (i, part) in clip.parts.values().enumerate() {
-            let ps = &self.layout.staves[i];
+        for ti in &self.collect_text_events() {
+            let te = &ti.te;
+            let ps = self.layout.staves.get(ti.staff_index)?;
             let oy = ps.y_offset * space;
-            for ev in &part.staff.events {
-                if let StaffEventKind::Text(te) = &ev.kind {
-                    let (edx, edy) = self.effective_box_offset(te);
-                    let anchor_x = self.layout.spacing.x(ev.onset) * space;
+            let (edx, edy) = self.effective_box_offset(te);
+            let box_left = self.layout.spacing.x(ti.onset) * space + edx * space;
+            let box_top = oy + edy * space;
 
-                    let box_left = anchor_x + edx * space;
-                    let box_top = oy + edy * space;
+            ui.set_window_font_scale(te.font_size / 13.0);
+            let mut text_size = ui.calc_text_size(&ti.display);
+            ui.set_window_font_scale(1.0);
 
-                    ui.set_window_font_scale(te.font_size / 13.0);
-                    let mut text_size = ui.calc_text_size(&te.text);
-                    ui.set_window_font_scale(1.0);
+            if text_size[0] < 4.0 { text_size[0] = 4.0; }
+            if text_size[1] < 4.0 { text_size[1] = 4.0; }
+            let box_w = text_size[0] + 8.0;
+            let box_h = text_size[1] + 8.0;
 
-                    if text_size[0] < 4.0 { text_size[0] = 4.0; }
-                    if text_size[1] < 4.0 { text_size[1] = 4.0; }
-                    let box_w = text_size[0] + 8.0;
-                    let box_h = text_size[1] + 8.0;
-
-                    if pos[0] >= box_left && pos[0] <= box_left + box_w
-                        && pos[1] >= box_top && pos[1] <= box_top + box_h
-                    {
-                        return Some(te.id);
-                    }
-                }
+            if pos[0] >= box_left && pos[0] <= box_left + box_w
+                && pos[1] >= box_top && pos[1] <= box_top + box_h
+            {
+                return Some(te.id);
             }
         }
         None
@@ -2321,105 +2329,103 @@ impl App {
     fn draw_text_events(&mut self, ui: &imgui::Ui, origin: [f32; 2]) {
         let dl = ui.get_window_draw_list();
         let space = self.space;
-        let clip_id = self.clip;
-        let Some(clip) = self.comp.clips.get(&clip_id) else { return; };
 
-        for (i, part) in clip.parts.values().enumerate() {
-            let ps = &self.layout.staves[i];
+        for ti in &self.collect_text_events() {
+            let te = &ti.te;
+            let Some(ps) = self.layout.staves.get(ti.staff_index) else { continue };
             let oy = origin[1] + ps.y_offset * space;
-            for ev in &part.staff.events {
-                if let StaffEventKind::Text(te) = &ev.kind {
-                    // While this event is selected and being edited in the panel,
-                    // display the live edit buffer so text/colors/size update as
-                    // you type (the model only changes on commit).
-                    let disp = match &self.te_edit {
-                        Some((eid, edit)) if *eid == te.id => edit,
-                        _ => te,
-                    };
-                    let (edx, edy) = self.effective_box_offset(te);
-                    let anchor = [origin[0] + self.layout.spacing.x(ev.onset) * space, oy];
-                    let box_left = anchor[0] + edx * space;
-                    let box_top = anchor[1] + edy * space;
 
-                    ui.set_window_font_scale(disp.font_size / 13.0);
-                    let mut text_size = ui.calc_text_size(&disp.text);
-                    if text_size[0] < 4.0 { text_size[0] = 4.0; }
-                    if text_size[1] < 4.0 { text_size[1] = 4.0; }
+            // While this event is selected and being edited in the panel,
+            // display the live edit buffer so colors/size/leader update as you
+            // edit (the model only changes on commit). Cents boxes derive their
+            // text from the note, so the shown string is always `ti.display`.
+            let disp = match &self.te_edit {
+                Some((eid, edit)) if *eid == te.id => edit,
+                _ => te,
+            };
+            let text = if ti.derived_text { &ti.display } else { &disp.text };
+            let (edx, edy) = self.effective_box_offset(te);
+            let anchor = [origin[0] + self.layout.spacing.x(ti.onset) * space, oy];
+            let box_left = anchor[0] + edx * space;
+            let box_top = anchor[1] + edy * space;
 
-                    let box_w = text_size[0] + 8.0;
-                    let box_h = text_size[1] + 8.0;
-                    let box_right = box_left + box_w;
-                    let box_bottom = box_top + box_h;
+            ui.set_window_font_scale(disp.font_size / 13.0);
+            let mut text_size = ui.calc_text_size(text);
+            if text_size[0] < 4.0 { text_size[0] = 4.0; }
+            if text_size[1] < 4.0 { text_size[1] = 4.0; }
 
-                    let bg_color = [disp.bg.r, disp.bg.g, disp.bg.b, disp.bg.a];
-                    let outline_color = [disp.outline.r, disp.outline.g, disp.outline.b, disp.outline.a];
-                    let text_color = [disp.text_color.r, disp.text_color.g, disp.text_color.b, disp.text_color.a];
+            let box_w = text_size[0] + 8.0;
+            let box_h = text_size[1] + 8.0;
+            let box_right = box_left + box_w;
+            let box_bottom = box_top + box_h;
 
-                    if disp.leader {
-                        let lc = disp.leader_color.unwrap_or(disp.outline);
-                        let leader_color = [lc.r, lc.g, lc.b, lc.a];
-                        let leader_thick = disp.leader_thickness.unwrap_or(disp.outline_thickness);
+            let bg_color = [disp.bg.r, disp.bg.g, disp.bg.b, disp.bg.a];
+            let outline_color = [disp.outline.r, disp.outline.g, disp.outline.b, disp.outline.a];
+            let text_color = [disp.text_color.r, disp.text_color.g, disp.text_color.b, disp.text_color.a];
 
-                        // Leader vertices (geometry from the model; last = tip,
-                        // earlier = joints; empty ⇒ tip at the onset anchor).
-                        let pts: Vec<[f32; 2]> = if te.leader_points.is_empty() {
-                            vec![anchor]
-                        } else {
-                            te.leader_points
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, p)| {
-                                    let (px, py) = self.effective_leader_point(te.id, idx, *p);
-                                    [anchor[0] + px * space, anchor[1] + py * space]
-                                })
-                                .collect()
-                        };
-                        // Box attach: nearest box edge toward the first vertex.
-                        let first = pts[0];
-                        let attach = if first[0] < box_left {
-                            [box_left, box_top + box_h * 0.5]
-                        } else if first[0] > box_right {
-                            [box_right, box_top + box_h * 0.5]
-                        } else if first[1] < box_top {
-                            [box_left + box_w * 0.5, box_top]
-                        } else {
-                            [box_left + box_w * 0.5, box_bottom]
-                        };
-                        let mut prev = attach;
-                        for p in &pts {
-                            dl.add_line(prev, *p, leader_color).thickness(leader_thick).build();
-                            prev = *p;
-                        }
-                        // Draggable handles at each vertex, only when selected.
-                        if self.selected_text_event == Some(te.id) {
-                            for p in &pts {
-                                dl.add_rect(
-                                    [p[0] - 3.0, p[1] - 3.0],
-                                    [p[0] + 3.0, p[1] + 3.0],
-                                    [0.2, 0.9, 1.0, 1.0],
-                                )
-                                .filled(true)
-                                .build();
-                            }
-                        }
-                    }
+            if disp.leader {
+                let lc = disp.leader_color.unwrap_or(disp.outline);
+                let leader_color = [lc.r, lc.g, lc.b, lc.a];
+                let leader_thick = disp.leader_thickness.unwrap_or(disp.outline_thickness);
 
-                    dl.add_rect([box_left, box_top], [box_right, box_bottom], bg_color).filled(true).build();
-                    dl.add_rect([box_left, box_top], [box_right, box_bottom], outline_color).thickness(disp.outline_thickness).build();
-
-                    let text_pos = [box_left + 4.0, box_top + 4.0];
-                    dl.add_text(text_pos, text_color, &disp.text);
-
-                    ui.set_window_font_scale(1.0);
-
-                    if self.selected_text_event == Some(te.id) {
-                        let h_left = box_left - 2.0;
-                        let h_top = box_top - 2.0;
-                        let h_right = box_right + 2.0;
-                        let h_bottom = box_bottom + 2.0;
-                        dl.add_rect([h_left, h_top], [h_right, h_bottom], [1.0, 1.0, 0.0, 1.0]).thickness(2.0).build();
+                // Leader vertices (geometry from the model; last = tip, earlier
+                // = joints; empty ⇒ tip at the onset anchor).
+                let pts: Vec<[f32; 2]> = if te.leader_points.is_empty() {
+                    vec![anchor]
+                } else {
+                    te.leader_points
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, p)| {
+                            let (px, py) = self.effective_leader_point(te.id, idx, *p);
+                            [anchor[0] + px * space, anchor[1] + py * space]
+                        })
+                        .collect()
+                };
+                // Box attach: nearest box edge toward the first vertex.
+                let first = pts[0];
+                let attach = if first[0] < box_left {
+                    [box_left, box_top + box_h * 0.5]
+                } else if first[0] > box_right {
+                    [box_right, box_top + box_h * 0.5]
+                } else if first[1] < box_top {
+                    [box_left + box_w * 0.5, box_top]
+                } else {
+                    [box_left + box_w * 0.5, box_bottom]
+                };
+                let mut prev = attach;
+                for p in &pts {
+                    dl.add_line(prev, *p, leader_color).thickness(leader_thick).build();
+                    prev = *p;
+                }
+                // Draggable handles at each vertex, only when selected.
+                if self.selected_text_event == Some(te.id) {
+                    for p in &pts {
+                        dl.add_rect(
+                            [p[0] - 3.0, p[1] - 3.0],
+                            [p[0] + 3.0, p[1] + 3.0],
+                            [0.2, 0.9, 1.0, 1.0],
+                        )
+                        .filled(true)
+                        .build();
                     }
                 }
+            }
+
+            dl.add_rect([box_left, box_top], [box_right, box_bottom], bg_color).filled(true).build();
+            dl.add_rect([box_left, box_top], [box_right, box_bottom], outline_color).thickness(disp.outline_thickness).build();
+
+            let text_pos = [box_left + 4.0, box_top + 4.0];
+            dl.add_text(text_pos, text_color, text);
+
+            ui.set_window_font_scale(1.0);
+
+            if self.selected_text_event == Some(te.id) {
+                let h_left = box_left - 2.0;
+                let h_top = box_top - 2.0;
+                let h_right = box_right + 2.0;
+                let h_bottom = box_bottom + 2.0;
+                dl.add_rect([h_left, h_top], [h_right, h_bottom], [1.0, 1.0, 0.0, 1.0]).thickness(2.0).build();
             }
         }
         ui.set_window_font_scale(1.0);
@@ -2448,10 +2454,8 @@ impl App {
 
     /// The current leader vertices of event `id` (empty ⇒ the implicit tip).
     fn leader_points_of(&self, id: TextEventId) -> Vec<[f32; 2]> {
-        if let Some((_, _, _, ev)) = self.find_text_event(id) {
-            if let StaffEventKind::Text(te) = ev.kind {
-                return if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points };
-            }
+        if let Some((_, te)) = self.find_text_event(id) {
+            return if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points };
         }
         vec![[0.0, 0.0]]
     }
@@ -2459,28 +2463,18 @@ impl App {
     /// Leader vertex (index) whose handle contains `rel` (origin-relative px), for
     /// the given selected event only.
     fn leader_vertex_at(&self, id: TextEventId, rel: [f32; 2]) -> Option<usize> {
-        let clip = self.comp.clips.get(&self.clip)?;
         let space = self.space;
-        for (i, part) in clip.parts.values().enumerate() {
-            let ps = self.layout.staves.get(i)?;
-            let oy = ps.y_offset * space;
-            for ev in &part.staff.events {
-                if let StaffEventKind::Text(te) = &ev.kind {
-                    if te.id != id {
-                        continue;
-                    }
-                    let ax = self.layout.spacing.x(ev.onset) * space;
-                    let pts = if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points.clone() };
-                    for (idx, p) in pts.iter().enumerate() {
-                        let (px, py) = self.effective_leader_point(id, idx, *p);
-                        let vx = ax + px * space;
-                        let vy = oy + py * space;
-                        if (rel[0] - vx).abs() <= 5.0 && (rel[1] - vy).abs() <= 5.0 {
-                            return Some(idx);
-                        }
-                    }
-                    return None;
-                }
+        let ti = self.collect_text_events().into_iter().find(|ti| ti.te.id == id)?;
+        let ps = self.layout.staves.get(ti.staff_index)?;
+        let oy = ps.y_offset * space;
+        let ax = self.layout.spacing.x(ti.onset) * space;
+        let pts = if ti.te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { ti.te.leader_points.clone() };
+        for (idx, p) in pts.iter().enumerate() {
+            let (px, py) = self.effective_leader_point(id, idx, *p);
+            let vx = ax + px * space;
+            let vy = oy + py * space;
+            if (rel[0] - vx).abs() <= 5.0 && (rel[1] - vy).abs() <= 5.0 {
+                return Some(idx);
             }
         }
         None
@@ -2489,64 +2483,57 @@ impl App {
     /// Leader segment near `rel`: the insert index (vertex index the new joint
     /// takes) and its offset from the anchor. For the given selected event only.
     fn leader_segment_at(&self, ui: &imgui::Ui, id: TextEventId, rel: [f32; 2]) -> Option<(usize, [f32; 2])> {
-        let clip = self.comp.clips.get(&self.clip)?;
         let space = self.space;
-        for (i, part) in clip.parts.values().enumerate() {
-            let ps = self.layout.staves.get(i)?;
-            let oy = ps.y_offset * space;
-            for ev in &part.staff.events {
-                if let StaffEventKind::Text(te) = &ev.kind {
-                    if te.id != id || !te.leader {
-                        continue;
-                    }
-                    let ax = self.layout.spacing.x(ev.onset) * space;
-                    let pts = if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points.clone() };
-                    // vertex rel positions
-                    let verts: Vec<[f32; 2]> = pts
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, p)| {
-                            let (px, py) = self.effective_leader_point(id, idx, *p);
-                            [ax + px * space, oy + py * space]
-                        })
-                        .collect();
-                    // box attach (nearest edge toward the first vertex)
-                    let (bl, bt, bw, bh) = self.text_box_rect_rel(ui, te, ev.onset, oy);
-                    let (br, bb) = (bl + bw, bt + bh);
-                    let first = verts[0];
-                    let attach = if first[0] < bl {
-                        [bl, bt + bh * 0.5]
-                    } else if first[0] > br {
-                        [br, bt + bh * 0.5]
-                    } else if first[1] < bt {
-                        [bl + bw * 0.5, bt]
-                    } else {
-                        [bl + bw * 0.5, bb]
-                    };
-                    // segments: attach→v0 (insert idx 0), v_k→v_{k+1} (insert idx k+1)
-                    let mut prev = attach;
-                    for (k, v) in verts.iter().enumerate() {
-                        if point_seg_dist(rel, prev, *v) <= 5.0 {
-                            let off = [rel[0] / space - self.layout.spacing.x(ev.onset), rel[1] / space - ps.y_offset];
-                            return Some((k, off));
-                        }
-                        prev = *v;
-                    }
-                    return None;
-                }
+        let ti = self.collect_text_events().into_iter().find(|ti| ti.te.id == id)?;
+        if !ti.te.leader {
+            return None;
+        }
+        let ps = self.layout.staves.get(ti.staff_index)?;
+        let oy = ps.y_offset * space;
+        let ax = self.layout.spacing.x(ti.onset) * space;
+        let pts = if ti.te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { ti.te.leader_points.clone() };
+        // vertex rel positions
+        let verts: Vec<[f32; 2]> = pts
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let (px, py) = self.effective_leader_point(id, idx, *p);
+                [ax + px * space, oy + py * space]
+            })
+            .collect();
+        // box attach (nearest edge toward the first vertex)
+        let (bl, bt, bw, bh) = self.text_box_rect_rel(ui, &ti, oy);
+        let (br, bb) = (bl + bw, bt + bh);
+        let first = verts[0];
+        let attach = if first[0] < bl {
+            [bl, bt + bh * 0.5]
+        } else if first[0] > br {
+            [br, bt + bh * 0.5]
+        } else if first[1] < bt {
+            [bl + bw * 0.5, bt]
+        } else {
+            [bl + bw * 0.5, bb]
+        };
+        // segments: attach→v0 (insert idx 0), v_k→v_{k+1} (insert idx k+1)
+        let mut prev = attach;
+        for (k, v) in verts.iter().enumerate() {
+            if point_seg_dist(rel, prev, *v) <= 5.0 {
+                let off = [rel[0] / space - self.layout.spacing.x(ti.onset), rel[1] / space - ps.y_offset];
+                return Some((k, off));
             }
+            prev = *v;
         }
         None
     }
 
-    /// Box rect (origin-relative px) for a text event: (left, top, w, h).
-    fn text_box_rect_rel(&self, ui: &imgui::Ui, te: &TextEvent, onset: MusicalTime, oy_rel: f32) -> (f32, f32, f32, f32) {
+    /// Box rect (origin-relative px) for a collected text event: (left, top, w, h).
+    fn text_box_rect_rel(&self, ui: &imgui::Ui, ti: &TeInstance, oy_rel: f32) -> (f32, f32, f32, f32) {
         let space = self.space;
-        let (edx, edy) = self.effective_box_offset(te);
-        let box_left = self.layout.spacing.x(onset) * space + edx * space;
+        let (edx, edy) = self.effective_box_offset(&ti.te);
+        let box_left = self.layout.spacing.x(ti.onset) * space + edx * space;
         let box_top = oy_rel + edy * space;
-        ui.set_window_font_scale(te.font_size / 13.0);
-        let mut ts = ui.calc_text_size(&te.text);
+        ui.set_window_font_scale(ti.te.font_size / 13.0);
+        let mut ts = ui.calc_text_size(&ti.display);
         ui.set_window_font_scale(1.0);
         if ts[0] < 4.0 { ts[0] = 4.0; }
         if ts[1] < 4.0 { ts[1] = 4.0; }
@@ -2555,14 +2542,7 @@ impl App {
 
     /// Write new leader vertices for event `id` (one undo entry).
     fn commit_leader_points(&mut self, id: TextEventId, points: Vec<[f32; 2]>) {
-        let Some((clip, part, at, mut ev)) = self.find_text_event(id) else { return };
-        if let StaffEventKind::Text(ref mut te) = ev.kind {
-            te.leader_points = points;
-        }
-        self.history.begin("Edit leader");
-        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
-        self.history.commit();
-        self.recompute();
+        self.edit_text_event(id, "Edit leader", move |te| te.leader_points = points);
     }
 
     /// Try to start/handle a leader op at a press: vertex → drag (or double-click
@@ -2600,67 +2580,110 @@ impl App {
 
     /// The committed box offset of the text event with `id` (model, not drag).
     fn text_event_box_offset(&self, id: TextEventId) -> Option<(f32, f32)> {
-        let clip = self.comp.clips.get(&self.clip)?;
-        for part in clip.parts.values() {
-            for ev in &part.staff.events {
-                if let StaffEventKind::Text(te) = &ev.kind {
-                    if te.id == id {
-                        return Some((te.box_dx, te.box_dy));
-                    }
-                }
-            }
-        }
-        None
+        self.find_text_event(id).map(|(_, te)| (te.box_dx, te.box_dy))
     }
 
-    /// Locate the text event with `id`: (clip, part, event index, event clone).
-    fn find_text_event(&self, id: TextEventId) -> Option<(ClipId, PartId, usize, StaffEvent)> {
-        let clip_id = self.clip;
-        let clip = self.comp.clips.get(&clip_id)?;
-        for (part_id, part) in &clip.parts {
+    /// Every overlay-editable text event in the current clip — free staff text
+    /// events and note cents annotations alike — as owned snapshots. The overlay
+    /// read paths (draw, hit-test, leader geometry) iterate this so they treat
+    /// both owners uniformly; commits route by `owner`.
+    fn collect_text_events(&self) -> Vec<TeInstance> {
+        let mut out = Vec::new();
+        let Some(clip) = self.comp.clips.get(&self.clip) else { return out };
+        for (i, (part_id, part)) in clip.parts.iter().enumerate() {
             for (at, ev) in part.staff.events.iter().enumerate() {
                 if let StaffEventKind::Text(te) = &ev.kind {
-                    if te.id == id {
-                        return Some((clip_id, *part_id, at, ev.clone()));
-                    }
+                    out.push(TeInstance {
+                        te: te.clone(),
+                        display: te.text.clone(),
+                        derived_text: false,
+                        onset: ev.onset,
+                        staff_index: i,
+                        owner: TeOwner::Staff { part: *part_id, at },
+                    });
+                }
+            }
+            for (voice_id, voice) in &part.staff.voices {
+                for el in &voice.elements {
+                    let Element::Note(n) = el else { continue };
+                    let Some(te) = &n.cents_label else { continue };
+                    let cents = n.pitches.iter().find_map(|p| p.cents.filter(|&c| c != 0)).unwrap_or(0);
+                    out.push(TeInstance {
+                        te: te.clone(),
+                        display: note::cents_label_text(cents),
+                        derived_text: true,
+                        onset: n.onset,
+                        staff_index: i,
+                        owner: TeOwner::Note { part: *part_id, voice: *voice_id, note: n.id },
+                    });
                 }
             }
         }
-        None
+        out
+    }
+
+    /// Locate the text event with `id`, returning its owner and a clone.
+    fn find_text_event(&self, id: TextEventId) -> Option<(TeOwner, TextEvent)> {
+        self.collect_text_events()
+            .into_iter()
+            .find(|ti| ti.te.id == id)
+            .map(|ti| (ti.owner, ti.te))
+    }
+
+    /// Apply `edit` to whichever model event owns `id`, as one undo entry under
+    /// `label`. `f` mutates the stored `TextEvent`; for a note owner it rewrites
+    /// the note's `cents_label`.
+    fn edit_text_event(&mut self, id: TextEventId, label: &str, f: impl FnOnce(&mut TextEvent)) {
+        let Some((owner, mut te)) = self.find_text_event(id) else { return };
+        f(&mut te);
+        self.history.begin(label);
+        match owner {
+            TeOwner::Staff { part, at } => {
+                let onset = self
+                    .comp
+                    .clips
+                    .get(&self.clip)
+                    .and_then(|c| c.parts.get(&part))
+                    .and_then(|p| p.staff.events.get(at))
+                    .map(|e| e.onset)
+                    .unwrap_or(MusicalTime::ZERO);
+                let value = StaffEvent { onset, kind: StaffEventKind::Text(te) };
+                self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip: self.clip, part, at, value }));
+            }
+            TeOwner::Note { part, voice, note } => {
+                if let Some(mut n) = self.locate_note(note).map(|(_, _, _, n)| n) {
+                    n.cents_label = Some(te);
+                    self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice, note, value: n }));
+                }
+            }
+        }
+        self.history.commit();
+        self.recompute();
     }
 
     /// Commit a dragged box offset (one undo entry per drag).
     fn commit_text_event_offset(&mut self, id: TextEventId, dx: f32, dy: f32) {
-        let Some((clip, part, at, mut ev)) = self.find_text_event(id) else { return };
-        if let StaffEventKind::Text(ref mut te) = ev.kind {
+        self.edit_text_event(id, "Move text event", move |te| {
             te.box_dx = dx;
             te.box_dy = dy;
-        }
-        self.history.begin("Move text event");
-        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
-        self.history.commit();
-        self.recompute();
+        });
     }
 
     /// Commit the panel-edited properties (text/font/colors/thickness/leader),
     /// keeping the model's current box offset (owned by the drag, not the panel).
     fn commit_text_event_props(&mut self, id: TextEventId, edit: &TextEvent) {
-        let Some((clip, part, at, mut ev)) = self.find_text_event(id) else { return };
-        if let StaffEventKind::Text(ref mut te) = ev.kind {
-            te.text = edit.text.clone();
-            te.font_size = edit.font_size;
-            te.bg = edit.bg;
-            te.outline = edit.outline;
-            te.text_color = edit.text_color;
-            te.outline_thickness = edit.outline_thickness;
-            te.leader = edit.leader;
-            te.leader_color = edit.leader_color;
-            te.leader_thickness = edit.leader_thickness;
-        }
-        self.history.begin("Edit text event");
-        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
-        self.history.commit();
-        self.recompute();
+        let e = edit.clone();
+        self.edit_text_event(id, "Edit text event", move |te| {
+            te.text = e.text;
+            te.font_size = e.font_size;
+            te.bg = e.bg;
+            te.outline = e.outline;
+            te.text_color = e.text_color;
+            te.outline_thickness = e.outline_thickness;
+            te.leader = e.leader;
+            te.leader_color = e.leader_color;
+            te.leader_thickness = e.leader_thickness;
+        });
     }
 
     fn text_event_panel(&mut self, ui: &imgui::Ui) {
@@ -2673,10 +2696,7 @@ impl App {
             // (Re)load the edit buffer when the selection changes, so in-progress
             // edits within one selection survive per-frame rebuilds.
             if self.te_edit.as_ref().map(|(bid, _)| *bid) != Some(id) {
-                self.te_edit = self.find_text_event(id).and_then(|(_, _, _, ev)| match ev.kind {
-                    StaffEventKind::Text(te) => Some((id, te)),
-                    _ => None,
-                });
+                self.te_edit = self.find_text_event(id).map(|(_, te)| (id, te));
             }
             // Take the buffer out to edit locally (avoids a borrow clash with the
             // commit calls, which need &mut self).
