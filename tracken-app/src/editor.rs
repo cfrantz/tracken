@@ -240,27 +240,19 @@ impl App {
         let top = self.canvas_pad_y() + i as f32 * row_h;
         let pad = 6.0;
 
-        // Row-wide hit area behind the widgets: click activates the part,
-        // right-click opens the row menu.
+        // Background first, so the widgets and the row-hit button (added
+        // below) paint over it. The row-hit button is submitted LAST — after
+        // the widgets — so the widgets own their pixels for hit-testing (the
+        // first-submitted item wins an overlap) and actually receive clicks.
         ui.set_cursor_pos([0.0, top]);
-        ui.invisible_button(format!("gutterrow{}", pid.0), [GUTTER_W - 2.0, row_h - 4.0]);
-        let clicked = ui.is_item_clicked();
-        let right_clicked = ui.is_item_clicked_with_button(imgui::MouseButton::Right);
-        if clicked || right_clicked {
-            self.active_part = pid;
-            self.active_voice = 0;
-        }
-        if right_clicked {
-            ui.open_popup(format!("gutterctx{}", pid.0));
-        }
-        let (rmin, rmax) = (ui.item_rect_min(), ui.item_rect_max());
-        let dl = ui.get_window_draw_list();
+        let rmin = ui.cursor_screen_pos();
+        let rmax = [rmin[0] + (GUTTER_W - 2.0), rmin[1] + (row_h - 4.0)];
         let bg = if self.active_part == pid {
             [0.32, 0.44, 0.62, 0.28]
         } else {
             [0.55, 0.55, 0.60, 0.07]
         };
-        dl.add_rect(rmin, rmax, bg).filled(true).rounding(3.0).build();
+        ui.get_window_draw_list().add_rect(rmin, rmax, bg).filled(true).rounding(3.0).build();
 
         let line = ui.frame_height_with_spacing();
         ui.set_cursor_pos([pad, top + 4.0]);
@@ -300,6 +292,22 @@ impl App {
                     self.exec_set_track(tid, t);
                 }
             }
+        }
+
+        // Row-wide hit area LAST: a click on the label or empty row space
+        // activates the part; right-click opens the row menu. Submitted after
+        // the widgets, so ImGui blocks it over their pixels and it never
+        // steals their clicks.
+        ui.set_cursor_pos([0.0, top]);
+        ui.invisible_button(format!("gutterrow{}", pid.0), [GUTTER_W - 2.0, row_h - 4.0]);
+        let clicked = ui.is_item_clicked();
+        let right_clicked = ui.is_item_clicked_with_button(imgui::MouseButton::Right);
+        if clicked || right_clicked {
+            self.active_part = pid;
+            self.active_voice = 0;
+        }
+        if right_clicked {
+            ui.open_popup(format!("gutterctx{}", pid.0));
         }
 
         self.gutter_row_menu(ui, pid);
