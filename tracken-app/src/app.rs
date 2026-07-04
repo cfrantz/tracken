@@ -821,10 +821,17 @@ impl App {
         self.recompute();
     }
 
+    /// Vertical headroom above the first staff (px): room for above-staff
+    /// text (cents labels sit at -3 staff spaces) plus a margin. The gutter
+    /// rows in editor.rs align to staves through this same value.
+    pub(super) fn canvas_pad_y(&self) -> f32 {
+        4.0 * self.space
+    }
+
     fn canvas(&mut self, ui: &imgui::Ui) {
         let space = self.space;
         let cp = ui.cursor_screen_pos();
-        let origin = [cp[0] + 12.0, cp[1] + 24.0];
+        let origin = [cp[0] + 12.0, cp[1] + self.canvas_pad_y()];
         let opts = RenderOpts {
             show_rests: self.show_rests,
             show_grid: self.show_grid,
@@ -836,7 +843,7 @@ impl App {
         self.draw_overlays(ui, origin);
 
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;
-        let size = [self.layout.width * space + 24.0, height_spaces * space + 24.0];
+        let size = [self.layout.width * space + 24.0, height_spaces * space + self.canvas_pad_y()];
         ui.invisible_button("canvas", size);
 
         let shift = ui.io().key_shift;
@@ -1438,8 +1445,10 @@ impl App {
         ui.popup(popup_id, || {
             ui.text("Pitch offset (cents):");
             ui.set_next_item_width(120.0);
-            ui.input_int("##cents", &mut self.cents_buf).build();
-            let mut commit = ui.is_item_deactivated_after_edit();
+            // Enter commits; deactivate-after-edit would also fire when the
+            // +/- step buttons take focus and close the popup mid-edit.
+            let mut commit =
+                ui.input_int("##cents", &mut self.cents_buf).enter_returns_true(true).build();
             ui.same_line();
             if ui.button("Set") {
                 commit = true;

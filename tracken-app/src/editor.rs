@@ -25,10 +25,6 @@ const CLEFS: [(&str, Clef); 5] = [
 /// Width of the track-control gutter left of the notation canvas.
 const GUTTER_W: f32 = 180.0;
 
-/// Vertical padding above the first staff inside the canvas (px); must match
-/// the origin offset in `App::canvas`.
-const CANVAS_PAD_Y: f32 = 24.0;
-
 impl App {
     // ---- fragment tab bar ----
 
@@ -219,14 +215,14 @@ impl App {
         // Match the canvas' content height exactly so set_scroll_y can track
         // the notation child over its entire scroll range.
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;
-        ui.set_cursor_pos([0.0, height_spaces * self.space + CANVAS_PAD_Y - 1.0]);
+        ui.set_cursor_pos([0.0, height_spaces * self.space + self.canvas_pad_y() - 1.0]);
         ui.dummy([1.0, 1.0]);
     }
 
     /// One gutter row: aligned with the part's staff, showing the track the
     /// part plays through with compact mute/solo/gain controls.
     fn part_gutter_block(&mut self, ui: &Ui, i: usize, pid: PartId, pname: &str, row_h: f32) {
-        let top = CANVAS_PAD_Y + i as f32 * row_h;
+        let top = self.canvas_pad_y() + i as f32 * row_h;
         let pad = 6.0;
 
         // Row-wide hit area behind the widgets: click activates the part,

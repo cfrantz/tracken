@@ -139,9 +139,10 @@ pub fn lower_note(
             channel,
             msg: PerfMsg::Program { bank: program.bank, program: program.program },
         });
-        if let Some(cents) = pitch.cents {
-            out.push(PerfEvent { time: on, channel, msg: PerfMsg::PitchBend { value: bend_of(cents) } });
-        }
+        // Always (re)state the bend: pitch bend is channel state, so a prior
+        // microtonal note would otherwise offset every note after it.
+        let bend = pitch.cents.map(bend_of).unwrap_or(0);
+        out.push(PerfEvent { time: on, channel, msg: PerfMsg::PitchBend { value: bend } });
         out.push(PerfEvent { time: on, channel, msg: PerfMsg::NoteOn { key, velocity } });
         out.push(PerfEvent { time: off, channel, msg: PerfMsg::NoteOff { key } });
     }
@@ -437,15 +438,41 @@ mod tests {
     #[test]
     fn compiles_one_note() {
         let perf = compile(&one_note_comp());
-        // Program, NoteOn at t=0; NoteOff at t=0.5 (quarter @120bpm)
-        assert_eq!(perf.events.len(), 3);
+        // Program, PitchBend(0), NoteOn at t=0; NoteOff at t=0.5 (quarter @120bpm)
+        assert_eq!(perf.events.len(), 4);
         assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 40 });
-        assert_eq!(perf.events[1].channel, 3);
+        assert_eq!(perf.events[1].msg, PerfMsg::PitchBend { value: 0 });
+        assert_eq!(perf.events[2].channel, 3);
         // C4(60) transposed +12 = 72
-        assert_eq!(perf.events[1].msg, PerfMsg::NoteOn { key: 72, velocity: 80 });
-        assert_eq!(perf.events[2].msg, PerfMsg::NoteOff { key: 72 });
-        assert!((perf.events[2].time - 0.5).abs() < 1e-9);
+        assert_eq!(perf.events[2].msg, PerfMsg::NoteOn { key: 72, velocity: 80 });
+        assert_eq!(perf.events[3].msg, PerfMsg::NoteOff { key: 72 });
+        assert!((perf.events[3].time - 0.5).abs() < 1e-9);
         assert!((perf.end - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bend_resets_after_a_microtonal_note() {
+        let mut c = one_note_comp();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        let v = part.staff.voices.values_mut().next().unwrap();
+        // a +50c note followed by a plain note on the same channel
+        let mut bent = Note::single(NoteId(10), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        bent.pitches[0].cents = Some(50);
+        let plain = Note::single(NoteId(11), MusicalTime::quarters(1), MusicalDuration::quarters(1), Pitch::new(Step::D, 0, 4));
+        v.elements = vec![Element::Note(bent), Element::Note(plain)];
+
+        let perf = compile(&c);
+        let bends: Vec<(f64, i16)> = perf
+            .events
+            .iter()
+            .filter_map(|e| match e.msg {
+                PerfMsg::PitchBend { value } => Some((e.time, value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bends.len(), 2);
+        assert_eq!(bends[0].1, bend_of(50), "microtonal note bends");
+        assert_eq!(bends[1].1, 0, "the following plain note resets the bend");
     }
 
     #[test]
@@ -524,11 +551,11 @@ mod tests {
                 bindings: vec![crate::arrangement::PartBinding { part, track: track2, transpose: 0 }],
             },
         );
-        assert_eq!(compile(&c).events.len(), 6, "both tracks sound without solo");
+        assert_eq!(compile(&c).events.len(), 8, "both tracks sound without solo");
 
         c.tracks.get_mut(&track2).unwrap().state.soloed = true;
         let perf = compile(&c);
-        assert_eq!(perf.events.len(), 3, "solo silences the other track");
+        assert_eq!(perf.events.len(), 4, "solo silences the other track");
         assert!(perf.events.iter().all(|e| e.channel == 5));
     }
 
@@ -537,7 +564,7 @@ mod tests {
         let mut c = one_note_comp();
         c.tracks.values_mut().next().unwrap().state.gain = 0.5;
         let perf = compile(&c);
-        assert_eq!(perf.events[1].msg, PerfMsg::NoteOn { key: 72, velocity: 40 });
+        assert_eq!(perf.events[2].msg, PerfMsg::NoteOn { key: 72, velocity: 40 });
     }
 
     #[test]
