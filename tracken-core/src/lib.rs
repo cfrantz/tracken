@@ -37,7 +37,7 @@ pub use ids::{
 pub use instrument::{Articulation, ArticulationTrigger, Instrument, MidiArticulation};
 pub use layout::{
     layout_clip, layout_staff, BeamLine, FontMetrics, GlyphInstance, HitRect, Layout, LedgerLine,
-    PlacedStaff, Spacing, StaffLayout, StemLine, TieArc,
+    PlacedStaff, Spacing, StaffLayout, StemLine, TextLabel, TieArc,
 };
 pub use note::{Dynamic, Element, Marking, Note, Rest};
 pub use smufl::Glyph;

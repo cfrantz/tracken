@@ -51,6 +51,7 @@ const INSERT_TRAIL: f32 = 0.4; // pad between the last change glyph and the note
 const ITEM_GAP: f32 = 0.3; // gap between change items inside one insert
 const DYNAMIC_Y: f32 = 6.0; // 2 spaces below the bottom line
 const DYNAMIC_CLEAR: f32 = 1.5; // baseline drop below an obstruction (glyph ascent + gap)
+const TECH_TEXT_Y: f32 = -2.0; // technique text sits 2 spaces above the top line
 
 /// Per-font metrics the layout needs, in staff spaces. Defaults are reasonable
 /// SMuFL values; [`FontMetrics::from_smufl_json`] reads the real ones.
@@ -243,6 +244,17 @@ pub struct StaffLayout {
     pub beams: Vec<BeamLine>,
     /// Tie arcs between same-pitch noteheads.
     pub ties: Vec<TieArc>,
+    /// Technique texts drawn above the staff (rendered with the UI font, not
+    /// SMuFL glyphs).
+    pub texts: Vec<TextLabel>,
+}
+
+/// A prose label positioned in staff space (x, y = its top-left corner).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLabel {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -731,8 +743,25 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
         }
     }
 
+    // Technique texts, snapped to measure boundaries like other staff events
+    // (last text at a bar wins, matching the replace-on-insert UI; events past
+    // the clip are dropped).
+    let mut texts_by_bar = std::collections::BTreeMap::new();
+    for ev in &staff.events {
+        if let crate::staff::StaffEventKind::TechniqueText(text) = &ev.kind {
+            let snapped = meter.bar_ceil(ev.onset);
+            if snapped.0 <= length.0 {
+                texts_by_bar.insert(snapped.0, text.clone());
+            }
+        }
+    }
+    let texts = texts_by_bar
+        .into_iter()
+        .map(|(b, text)| TextLabel { x: sp.x(MusicalTime(b)), y: TECH_TEXT_Y, text })
+        .collect();
+
     let width = sp.x(end) + 3.0;
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties }
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties, texts }
 }
 
 /// Fixed-grid x (staff spaces) for an onset, ignoring inserts (test reference
@@ -1878,5 +1907,30 @@ mod tests {
         assert_eq!(accent.y, 4.75);
         // accent baseline + ~1.0 glyph descent + clearance
         assert_eq!(dynamic.y, 4.75 + 1.0 + DYNAMIC_CLEAR);
+    }
+
+    #[test]
+    fn technique_text_snaps_dedupes_and_clamps() {
+        use crate::staff::StaffEventKind;
+        let staff = with_events(
+            staff_one_voice(Clef::Treble, vec![]),
+            vec![
+                ev(0, StaffEventKind::TechniqueText("solo".into())),
+                // off-boundary: snaps forward to bar 2 (quarters 4) ...
+                ev(2, StaffEventKind::TechniqueText("pizz.".into())),
+                // ... where this one then wins (last text at a bar)
+                ev(4, StaffEventKind::TechniqueText("arco".into())),
+                // past the clip: dropped
+                ev(12, StaffEventKind::TechniqueText("ignored".into())),
+            ],
+        );
+        let sl = layout_staff(&staff, MusicalDuration::quarters(8), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.texts.len(), 2);
+        assert_eq!(sl.texts[0].text, "solo");
+        assert_eq!(sl.texts[0].x, 6.0);
+        assert_eq!(sl.texts[0].y, TECH_TEXT_Y);
+        assert_eq!(sl.texts[1].text, "arco");
+        assert_eq!(sl.texts[1].x, 6.0 + 4.0 * QUARTER_WIDTH);
     }
 }

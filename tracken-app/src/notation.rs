@@ -125,6 +125,12 @@ pub fn draw_layout(
                 .build();
         }
 
+        // Technique texts: prose in the UI font, so drawn before the Leland
+        // push (the SMuFL ascent offset doesn't apply).
+        for t in &ps.staff.texts {
+            dl.add_text([ox + t.x * space, oy + t.y * space], STAFF_RGBA, &t.text);
+        }
+
         let _font = ui.push_font(leland);
         if opts.show_rests {
             for g in &ps.staff.rests {

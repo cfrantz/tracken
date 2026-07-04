@@ -324,9 +324,9 @@ impl App {
 
     fn gutter_row_menu(&mut self, ui: &Ui, pid: PartId) {
         // Snapshot the cursor-bar situation for the menu below: which bar the
-        // cursor sits in and any clef/key/meter change already at that bar
-        // (event index + display label).
-        let (is_percussion, cursor_bar, bar_idx, clef_change, key_change, meter_change) = {
+        // cursor sits in and any clef/key/meter/technique-text change already
+        // at that bar (event index + display label).
+        let (is_percussion, cursor_bar, bar_idx, clef_change, key_change, meter_change, tech_change) = {
             let Some(clip) = self.comp.clips.get(&self.clip) else { return };
             let Some(part) = clip.parts.get(&pid) else { return };
             let staff = &part.staff;
@@ -337,6 +337,7 @@ impl App {
 
             let mut clef_change = None;
             let mut key_change = None;
+            let mut tech_change = None;
             for (idx, ev) in staff.events.iter().enumerate() {
                 if ev.onset != cursor_bar {
                     continue;
@@ -346,6 +347,7 @@ impl App {
                     StaffEventKind::KeyChange(k) => {
                         key_change = Some((idx, key_name(k.fifths).to_string()))
                     }
+                    StaffEventKind::TechniqueText(t) => tech_change = Some((idx, t.clone())),
                     _ => {}
                 }
             }
@@ -360,7 +362,7 @@ impl App {
                 None
             };
 
-            (staff.clef == Clef::Percussion, cursor_bar, bar_idx, clef_change, key_change, meter_change)
+            (staff.clef == Clef::Percussion, cursor_bar, bar_idx, clef_change, key_change, meter_change, tech_change)
         };
 
         ui.popup(format!("gutterctx{}", pid.0), || {
@@ -437,9 +439,14 @@ impl App {
                         self.pending_popup = Some(format!("custom_meter_gutter_{}", pid.0));
                     }
                 });
+                // Technique text is allowed at bar 0 (no "base value" to edit).
+                if ui.menu_item("Technique text...") {
+                    self.technique_buf.clear();
+                    self.pending_popup = Some(format!("tech_text_{}", pid.0));
+                }
             });
 
-            if clef_change.is_some() || key_change.is_some() || meter_change.is_some() {
+            if clef_change.is_some() || key_change.is_some() || meter_change.is_some() || tech_change.is_some() {
                 ui.menu("Remove change at cursor bar", || {
                     if let Some((idx, name)) = &clef_change {
                         if ui.menu_item(format!("Clef change ({name})")) {
@@ -470,11 +477,21 @@ impl App {
                             self.recompute();
                         }
                     }
+                    if let Some((idx, text)) = &tech_change {
+                        if ui.menu_item(format!("Technique text (\"{text}\")")) {
+                            self.history.execute(
+                                &mut self.comp,
+                                Box::new(RemoveStaffEvent { clip: self.clip, part: pid, at: *idx }),
+                            );
+                            self.recompute();
+                        }
+                    }
                 });
             }
         });
 
         self.custom_meter_popup(ui, &format!("custom_meter_gutter_{}", pid.0), self.clip, cursor_bar);
+        self.tech_text_popup(ui, &format!("tech_text_{}", pid.0), pid, cursor_bar);
     }
 
     // ---- part add/remove ----

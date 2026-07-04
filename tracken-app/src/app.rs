@@ -189,6 +189,7 @@ pub struct App {
     // menu would never match).
     custom_meter_num: i32,
     custom_meter_den: i32,
+    technique_buf: String,
     pending_popup: Option<String>,
 
     status: String,
@@ -242,6 +243,7 @@ impl App {
             chord_any: false,
             custom_meter_num: 4,
             custom_meter_den: 4,
+            technique_buf: String::new(),
             pending_popup: None,
             status: String::new(),
         };
@@ -1356,6 +1358,35 @@ impl App {
                 let num = self.custom_meter_num.clamp(1, 32) as u8;
                 let den = self.custom_meter_den.clamp(1, 32) as u8;
                 self.set_meter_at(clip, bar, num, den);
+                ui.close_current_popup();
+            }
+        });
+    }
+
+    /// The technique-text input popup; opened via `pending_popup` so the
+    /// `open_popup` happens in this window scope (see the field comment).
+    /// Commits on Enter (deactivate-after-edit) or the Set button; empty
+    /// (after trim) cancels.
+    pub(super) fn tech_text_popup(&mut self, ui: &imgui::Ui, popup_id: &str, part: PartId, bar: MusicalTime) {
+        if self.pending_popup.as_deref() == Some(popup_id) {
+            self.pending_popup = None;
+            ui.open_popup(popup_id);
+        }
+        ui.popup(popup_id, || {
+            ui.text("Technique text:");
+            ui.set_next_item_width(160.0);
+            let _ = ui.input_text("##techtext", &mut self.technique_buf).build();
+            let mut commit = ui.is_item_deactivated_after_edit();
+            ui.same_line();
+            if ui.button("Set") {
+                commit = true;
+            }
+            if commit {
+                let text = self.technique_buf.trim().to_string();
+                if !text.is_empty() {
+                    self.insert_staff_event(part, bar, StaffEventKind::TechniqueText(text));
+                    self.recompute();
+                }
                 ui.close_current_popup();
             }
         });
