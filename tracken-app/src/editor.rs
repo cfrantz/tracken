@@ -178,6 +178,17 @@ impl App {
         ui.child_window("notation").size([0.0, h]).horizontal_scrollbar(true).build(|| {
             self.canvas(ui);
             scroll_y = ui.scroll_y();
+            if self.follow_playback {
+                if let Some(x) = self.playhead_content_x {
+                    if self.engine.as_ref().is_some_and(|e| e.is_playing()) {
+                        let vis = ui.window_size()[0];
+                        let sx = ui.scroll_x();
+                        if x > sx + 0.9 * vis || x < sx {
+                            ui.set_scroll_x((x - 0.1 * vis).max(0.0));
+                        }
+                    }
+                }
+            }
         });
 
         ui.set_cursor_pos(start);

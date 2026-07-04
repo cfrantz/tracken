@@ -178,6 +178,8 @@ pub struct App {
     rename_buf: String,
     path: Option<PathBuf>,
     play_scope: PlayScope,
+    follow_playback: bool,
+    playhead_content_x: Option<f32>,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -243,6 +245,8 @@ impl App {
             rename_buf,
             path: None,
             play_scope: PlayScope::Composition,
+            follow_playback: false,
+            playhead_content_x: None,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -296,6 +300,7 @@ impl App {
     pub fn frame(&mut self, ui: &imgui::Ui) {
         self.validate_ui_state();
         self.handle_keys(ui);
+        self.follow_playback_logic();
 
         ui.main_menu_bar(|| {
             ui.menu("File", || {
@@ -359,6 +364,13 @@ impl App {
                     TransportAction::Back => self.transport_skip(-1.0),
                     TransportAction::Forward => self.transport_skip(1.0),
                     TransportAction::None => {}
+                }
+                ui.same_line();
+                if selected_button(ui, format!("{}", fa::ICON_LOCATION_ARROW), self.follow_playback) {
+                    self.follow_playback = !self.follow_playback;
+                }
+                if ui.is_item_hovered() {
+                    ui.tooltip_text("Follow playback in the clip editor");
                 }
                 if let Some(e) = &self.engine {
                     let active = self.play_scope == PlayScope::Composition && e.is_playing();
@@ -515,6 +527,35 @@ impl App {
         self.cursor = MusicalTime::ZERO;
         self.selection.clear();
         self.recompute();
+    }
+
+    fn follow_playback_logic(&mut self) {
+        if self.follow_playback && self.play_scope == PlayScope::Composition {
+            if let Some(e) = &self.engine {
+                if e.is_playing() {
+                    let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+                    let t_q = e.playhead_seconds() * bpm / 60.0;
+                    let t = MusicalTime::frac((t_q * 5040.0).round() as i64, 5040);
+                    let active = self.comp.arrangement.placements_at(&self.comp.clips, t);
+
+                    let has_current = active.iter().any(|&(pid, _)| self.comp.arrangement.placements[&pid].clip == self.clip);
+                    if !has_current && !active.is_empty() {
+                        let best = active.iter().min_by_key(|&&(pid, _)| {
+                            let placement = &self.comp.arrangement.placements[&pid];
+                            let min_track_idx = placement.bindings.iter()
+                                .filter_map(|binding| self.comp.tracks.get_index_of(&binding.track))
+                                .min()
+                                .unwrap_or(usize::MAX);
+                            (min_track_idx, placement.start)
+                        });
+                        if let Some(&(pid, _)) = best {
+                            let clip_id = self.comp.arrangement.placements[&pid].clip;
+                            self.select_clip(clip_id);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Repair UI references after undo/redo or deletions: prune closed/deleted
@@ -896,6 +937,7 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &imgui::Ui) {
+        self.playhead_content_x = None;
         let space = self.space;
         let cp = ui.cursor_screen_pos();
         let origin = [cp[0] + 12.0, cp[1] + self.canvas_pad_y()];
@@ -1070,7 +1112,7 @@ impl App {
         self.cents_popup(ui, "cents_note");
     }
 
-    fn draw_overlays(&self, ui: &imgui::Ui, origin: [f32; 2]) {
+    fn draw_overlays(&mut self, ui: &imgui::Ui, origin: [f32; 2]) {
         let dl = ui.get_window_draw_list();
         let space = self.space;
         let cx = origin[0] + self.layout.spacing.x(self.cursor) * space;
@@ -1098,9 +1140,26 @@ impl App {
             if let Some(e) = &self.engine {
                 let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
                 let q = e.playhead_seconds() * bpm / 60.0;
-                let x = origin[0] + self.layout.spacing.x(MusicalTime::frac((q * 5040.0).round() as i64, 5040)) * space;
+                let playhead_time = MusicalTime::frac((q * 5040.0).round() as i64, 5040);
+                let x = origin[0] + self.layout.spacing.x(playhead_time) * space;
                 let alpha = if e.is_playing() { 0.9 } else { 0.45 };
                 dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, alpha]).thickness(1.5).build();
+                self.playhead_content_x = Some(self.layout.spacing.x(playhead_time) * space + 12.0);
+            }
+        }
+
+        if self.play_scope == PlayScope::Composition {
+            if let Some(e) = &self.engine {
+                let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
+                let q = e.playhead_seconds() * bpm / 60.0;
+                let t = MusicalTime::frac((q * 5040.0).round() as i64, 5040);
+                let active = self.comp.arrangement.placements_at(&self.comp.clips, t);
+                if let Some(&(_, local_time)) = active.iter().find(|&&(pid, _)| self.comp.arrangement.placements[&pid].clip == self.clip) {
+                    let x = origin[0] + self.layout.spacing.x(local_time) * space;
+                    let alpha = if e.is_playing() { 0.9 } else { 0.45 };
+                    dl.add_line([x, top], [x, bot], [0.3, 0.9, 0.45, alpha]).thickness(1.5).build();
+                    self.playhead_content_x = Some(self.layout.spacing.x(local_time) * space + 12.0);
+                }
             }
         }
     }
