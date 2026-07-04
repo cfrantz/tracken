@@ -628,6 +628,25 @@ impl Command for SetMeterMap {
     }
 }
 
+/// Replace a staff event with new contents — the basis for text event edits.
+#[derive(Debug)]
+pub struct SetStaffEvent {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub at: usize,
+    pub value: crate::staff::StaffEvent,
+}
+impl Command for SetStaffEvent {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        let old = std::mem::replace(&mut staff.events[self.at], self.value.clone());
+        Box::new(SetStaffEvent { clip: self.clip, part: self.part, at: self.at, value: old })
+    }
+    fn label(&self) -> String {
+        "Edit staff event".to_string()
+    }
+}
+
 /// Insert a staff event (clef/key change, technique text, raw MIDI) at an exact
 /// index; the caller keeps `staff.events` onset-sorted by computing `at` the
 /// way [`sorted_index`] does for notes.

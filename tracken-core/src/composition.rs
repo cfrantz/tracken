@@ -74,7 +74,7 @@ mod tests {
     use crate::instrument::{Articulation, ArticulationTrigger, MidiArticulation};
     use crate::note::{Element, Note};
     use crate::pitch::{Pitch, Step};
-    use crate::staff::{Clef, KeySignature, Staff, Voice};
+    use crate::staff::{Clef, KeySignature, Staff, Voice, StaffEvent, StaffEventKind, TextEvent};
     use crate::timing::{MusicalDuration, MusicalTime};
     use crate::track::{ChannelSpec, Color, Track, TrackBacking, VirtualPolyphonyGroup, VpgMember};
 
@@ -145,7 +145,27 @@ mod tests {
                 ))],
             },
         );
-        let staff = Staff { clef: Clef::Treble, default_key: KeySignature::default(), voices, events: vec![] };
+        let text_id = c.ids.fresh();
+        let te = TextEvent {
+            id: text_id,
+            text: "Hello test".into(),
+            box_dx: 1.5,
+            box_dy: -5.0,
+            font_size: 13.0,
+            bg: Color::rgb(0.12, 0.12, 0.16),
+            outline: Color::rgb(0.7, 0.7, 0.78),
+            outline_thickness: 1.0,
+            leader: true,
+        };
+        let staff = Staff {
+            clef: Clef::Treble,
+            default_key: KeySignature::default(),
+            voices,
+            events: vec![StaffEvent {
+                onset: MusicalTime::ZERO,
+                kind: StaffEventKind::Text(te),
+            }],
+        };
         let mut parts = IndexMap::new();
         parts.insert(part, Part { name: "lead".into(), kind: PartKind::Pitched, voice_count: 1, staff });
         let clip: ClipId = c.ids.fresh();
@@ -195,5 +215,44 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a, ClipId(0));
         assert_eq!(b, ClipId(1));
+    }
+
+    #[test]
+    fn set_staff_event_undo_redo() {
+        use crate::command::{Command, SetStaffEvent};
+        let mut c = demo();
+        let clip = *c.clips.keys().next().unwrap();
+        let part = *c.clips.get(&clip).unwrap().parts.keys().next().unwrap();
+
+        let initial_event = c.clips.get(&clip).unwrap().parts.get(&part).unwrap().staff.events[0].clone();
+
+        // Mutate the event inside SetStaffEvent
+        let mut new_event = initial_event.clone();
+        if let StaffEventKind::Text(ref mut te) = new_event.kind {
+            te.text = "Mutated text".to_string();
+        } else {
+            panic!("Expected a Text event");
+        }
+
+        let cmd = SetStaffEvent {
+            clip,
+            part,
+            at: 0,
+            value: new_event.clone(),
+        };
+
+        let inverse = cmd.apply(&mut c);
+        // Verify the change was applied
+        assert_eq!(
+            c.clips.get(&clip).unwrap().parts.get(&part).unwrap().staff.events[0],
+            new_event
+        );
+
+        // Apply inverse and verify it restores the original
+        let _re_inverse = inverse.apply(&mut c);
+        assert_eq!(
+            c.clips.get(&clip).unwrap().parts.get(&part).unwrap().staff.events[0],
+            initial_event
+        );
     }
 }

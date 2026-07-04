@@ -28,6 +28,7 @@ id_type!(
     ArticulationId,
     PlacementId,
     BackendId,
+    TextEventId,
 );
 
 /// Monotonic id source. Hands out fresh `u64`s; re-inserting an older id on undo

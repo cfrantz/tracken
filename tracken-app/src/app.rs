@@ -170,6 +170,8 @@ pub struct App {
     clipboard: Vec<ClipNote>,
     interaction: Interaction,
     press_note: Option<NoteId>,
+    selected_text_event: Option<TextEventId>,
+    right_click_pos: Option<[f32; 2]>,
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
     /// Whether the Arranger window was focused last frame (Delete-key routing).
@@ -242,6 +244,8 @@ impl App {
             clipboard: Vec::new(),
             interaction: Interaction::Idle,
             press_note: None,
+            selected_text_event: None,
+            right_click_pos: None,
             arr_selection: None,
             arr_drag: None,
             arr_focused: false,
@@ -997,6 +1001,7 @@ impl App {
         let palettes = self.part_palettes();
         draw_layout(ui, self.leland, space, &self.layout, origin, &palettes, &self.metrics, &opts);
         self.draw_overlays(ui, origin);
+        self.draw_text_events(ui, origin);
 
         let height_spaces = self.layout.staves.last().map(|s| s.y_offset + 4.0).unwrap_or(8.0) + 6.0;
         let size = [self.layout.width * space + 24.0, height_spaces * space + self.canvas_pad_y()];
@@ -1027,6 +1032,9 @@ impl App {
                     self.select_note_onset(nid);
                 }
                 ui.open_popup("notectx");
+            } else {
+                self.right_click_pos = Some(rel);
+                ui.open_popup("canvasctx");
             }
         }
         if ui.is_item_active() {
@@ -1041,11 +1049,17 @@ impl App {
                     if drag_moved(start, cur) {
                         self.marquee_select(start, cur, shift);
                     } else {
-                        if !shift {
+                        if let Some(hit_id) = self.text_event_at(ui, rel) {
+                            self.selected_text_event = Some(hit_id);
                             self.selection.clear();
+                        } else {
+                            if !shift {
+                                self.selection.clear();
+                            }
+                            self.set_cursor_from_x(rel[0]);
+                            self.seek_fragment_to_cursor();
+                            self.selected_text_event = None;
                         }
-                        self.set_cursor_from_x(rel[0]);
-                        self.seek_fragment_to_cursor();
                     }
                 }
                 Interaction::DragNotes { start, cur } => {
@@ -1154,6 +1168,13 @@ impl App {
                 }).unwrap_or(0);
                 self.cents_buf = cents as i32;
                 self.pending_popup = Some("cents_note".into());
+            }
+        });
+        ui.popup("canvasctx", || {
+            if ui.menu_item("Add text event") {
+                if let Some(pos) = self.right_click_pos {
+                    self.add_text_event_at(pos);
+                }
             }
         });
         self.cents_popup(ui, "cents_note");
@@ -2132,10 +2153,182 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
-        let targets = self.targets();
-        self.delete_notes(&targets, "delete");
-        self.selection.clear();
-        self.status = "deleted".into();
+        if let Some(te_id) = self.selected_text_event {
+            self.delete_text_event(te_id);
+            self.selected_text_event = None;
+            self.status = "deleted text event".into();
+        } else {
+            let targets = self.targets();
+            self.delete_notes(&targets, "delete");
+            self.selection.clear();
+            self.status = "deleted".into();
+        }
+    }
+
+    fn add_text_event_at(&mut self, pos: [f32; 2]) {
+        let clip_id = self.clip;
+        let Some(clip) = self.comp.clips.get(&clip_id) else { return; };
+        let space = self.space;
+        let y_rel = pos[1];
+
+        let mut target = None;
+        for (i, (part_id, _)) in clip.parts.iter().enumerate() {
+            let ps = &self.layout.staves[i];
+            let y_offset_i = ps.y_offset;
+            let start_y = y_offset_i * space;
+            let end_y = (y_offset_i + 4.0) * space;
+            if y_rel >= start_y && y_rel <= end_y {
+                target = Some(*part_id);
+                break;
+            }
+        }
+
+        let Some(part) = target else { return; };
+
+        let q = self.layout.spacing.quarters_at_x(pos[0] / self.space).max(0.0);
+        let step = self.effective_grid().as_quarters_f64();
+        let snapped = (q / step).round() * step;
+        let onset = MusicalTime::frac((snapped * 5040.0).round() as i64, 5040);
+
+        let id = self.comp.ids.fresh();
+        let te = TextEvent {
+            id,
+            text: "text".to_string(),
+            box_dx: 1.5,
+            box_dy: -5.0,
+            font_size: 13.0,
+            bg: Color { r: 0.12, g: 0.12, b: 0.16, a: 0.85 },
+            outline: Color { r: 0.7, g: 0.7, b: 0.78, a: 1.0 },
+            outline_thickness: 1.0,
+            leader: true,
+        };
+
+        self.history.begin("Add text event");
+        let at = self.comp.clips[&clip_id].parts[&part].staff.events.iter()
+            .take_while(|x| x.onset <= onset)
+            .count();
+        let value = StaffEvent { onset, kind: StaffEventKind::Text(te) };
+        self.history.execute(&mut self.comp, Box::new(AddStaffEvent { clip: clip_id, part, at, value }));
+        self.history.commit();
+        self.selected_text_event = Some(id);
+        self.recompute();
+    }
+
+    fn delete_text_event(&mut self, te_id: TextEventId) {
+        let clip_id = self.clip;
+        let Some(clip) = self.comp.clips.get(&clip_id) else { return; };
+
+        let mut found = None;
+        for (part_id, part) in &clip.parts {
+            if let Some(at) = part.staff.events.iter().position(|x| matches!(&x.kind, StaffEventKind::Text(te) if te.id == te_id)) {
+                found = Some((*part_id, at));
+                break;
+            }
+        }
+
+        if let Some((part, at)) = found {
+            self.history.begin("Delete text event");
+            self.history.execute(&mut self.comp, Box::new(RemoveStaffEvent { clip: clip_id, part, at }));
+            self.history.commit();
+            self.recompute();
+        }
+    }
+
+    fn text_event_at(&self, ui: &imgui::Ui, pos: [f32; 2]) -> Option<TextEventId> {
+        let clip_id = self.clip;
+        let clip = self.comp.clips.get(&clip_id)?;
+        let space = self.space;
+
+        for (i, part) in clip.parts.values().enumerate() {
+            let ps = &self.layout.staves[i];
+            let oy = ps.y_offset * space;
+            for ev in &part.staff.events {
+                if let StaffEventKind::Text(te) = &ev.kind {
+                    let anchor_x = self.layout.spacing.x(ev.onset) * space;
+
+                    let box_left = anchor_x + te.box_dx * space;
+                    let box_top = oy + te.box_dy * space;
+
+                    ui.set_window_font_scale(te.font_size / 13.0);
+                    let mut text_size = ui.calc_text_size(&te.text);
+                    ui.set_window_font_scale(1.0);
+
+                    if text_size[0] < 4.0 { text_size[0] = 4.0; }
+                    if text_size[1] < 4.0 { text_size[1] = 4.0; }
+                    let box_w = text_size[0] + 8.0;
+                    let box_h = text_size[1] + 8.0;
+
+                    if pos[0] >= box_left && pos[0] <= box_left + box_w
+                        && pos[1] >= box_top && pos[1] <= box_top + box_h
+                    {
+                        return Some(te.id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn draw_text_events(&mut self, ui: &imgui::Ui, origin: [f32; 2]) {
+        let dl = ui.get_window_draw_list();
+        let space = self.space;
+        let clip_id = self.clip;
+        let Some(clip) = self.comp.clips.get(&clip_id) else { return; };
+
+        for (i, part) in clip.parts.values().enumerate() {
+            let ps = &self.layout.staves[i];
+            let oy = origin[1] + ps.y_offset * space;
+            for ev in &part.staff.events {
+                if let StaffEventKind::Text(te) = &ev.kind {
+                    let anchor = [origin[0] + self.layout.spacing.x(ev.onset) * space, oy];
+                    let box_left = anchor[0] + te.box_dx * space;
+                    let box_top = anchor[1] + te.box_dy * space;
+
+                    ui.set_window_font_scale(te.font_size / 13.0);
+                    let mut text_size = ui.calc_text_size(&te.text);
+                    if text_size[0] < 4.0 { text_size[0] = 4.0; }
+                    if text_size[1] < 4.0 { text_size[1] = 4.0; }
+
+                    let box_w = text_size[0] + 8.0;
+                    let box_h = text_size[1] + 8.0;
+                    let box_right = box_left + box_w;
+                    let box_bottom = box_top + box_h;
+
+                    let bg_color = [te.bg.r, te.bg.g, te.bg.b, te.bg.a];
+                    let outline_color = [te.outline.r, te.outline.g, te.outline.b, te.outline.a];
+
+                    if te.leader {
+                        let pt = if anchor[0] < box_left {
+                            [box_left, box_top + box_h * 0.5]
+                        } else if anchor[0] > box_right {
+                            [box_right, box_top + box_h * 0.5]
+                        } else if anchor[1] < box_top {
+                            [box_left + box_w * 0.5, box_top]
+                        } else {
+                            [box_left + box_w * 0.5, box_bottom]
+                        };
+                        dl.add_line(pt, anchor, outline_color).thickness(te.outline_thickness).build();
+                    }
+
+                    dl.add_rect([box_left, box_top], [box_right, box_bottom], bg_color).filled(true).build();
+                    dl.add_rect([box_left, box_top], [box_right, box_bottom], outline_color).thickness(te.outline_thickness).build();
+
+                    let text_pos = [box_left + 4.0, box_top + 4.0];
+                    dl.add_text(text_pos, outline_color, &te.text);
+
+                    ui.set_window_font_scale(1.0);
+
+                    if self.selected_text_event == Some(te.id) {
+                        let h_left = box_left - 2.0;
+                        let h_top = box_top - 2.0;
+                        let h_right = box_right + 2.0;
+                        let h_bottom = box_bottom + 2.0;
+                        dl.add_rect([h_left, h_top], [h_right, h_bottom], [1.0, 1.0, 0.0, 1.0]).thickness(2.0).build();
+                    }
+                }
+            }
+        }
+        ui.set_window_font_scale(1.0);
     }
 
     /// Toggle tie-to-next on the target notes.

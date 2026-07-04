@@ -3,10 +3,11 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::VoiceId;
+use crate::ids::{VoiceId, TextEventId};
 use crate::note::Element;
 use crate::pitch::Step;
 use crate::timing::MusicalTime;
+use crate::track::Color;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Staff {
@@ -95,6 +96,22 @@ pub enum StaffEventKind {
         target_voice: Option<u8>,
         msg: MidiMessage,
     },
+    Text(TextEvent),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextEvent {
+    pub id: TextEventId,
+    pub text: String,
+    /// Box top-left as an offset (staff spaces) from the anchor point
+    /// (anchor = x at the owning StaffEvent's onset, top line of its staff).
+    pub box_dx: f32,
+    pub box_dy: f32,
+    pub font_size: f32,
+    pub bg: Color,
+    pub outline: Color,
+    pub outline_thickness: f32,
+    pub leader: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
