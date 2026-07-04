@@ -170,6 +170,16 @@ pub struct TieArc {
     pub voice: u8,
 }
 
+/// A glissando line between two consecutive noteheads in a voice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlissLine {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub voice: u8,
+}
+
 /// Stacking order for articulation marks: closest to the notehead first,
 /// fermata always outermost.
 fn marking_order(m: &Marking) -> usize {
@@ -246,6 +256,7 @@ pub struct StaffLayout {
     pub beams: Vec<BeamLine>,
     /// Tie arcs between same-pitch noteheads.
     pub ties: Vec<TieArc>,
+    pub glisses: Vec<GlissLine>,
     /// Technique texts drawn above the staff (rendered with the UI font, not
     /// SMuFL glyphs).
     pub texts: Vec<TextLabel>,
@@ -757,6 +768,25 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
         }
     }
 
+    // Glissando lines
+    let mut glisses = Vec::new();
+    for v in &voices {
+        for w in v.elements.windows(2) {
+            if let (Element::Note(a), Element::Note(b)) = (&w[0], &w[1]) {
+                if a.gliss_to_next {
+                    if let (Some(pa), Some(pb)) = (a.pitches.first(), b.pitches.first()) {
+                        let (head, _, _, _) = classify(a.duration.0);
+                        let x0 = sp.x(a.onset) + m.notehead_width(head) + 0.3;
+                        let y0 = pitch_y(change_at(staff.clef, &clef_changes, a.onset), *pa);
+                        let x1 = sp.x(b.onset) - 0.3;
+                        let y1 = pitch_y(change_at(staff.clef, &clef_changes, b.onset), *pb);
+                        glisses.push(GlissLine { x0, y0, x1, y1, voice: v.index });
+                    }
+                }
+            }
+        }
+    }
+
     // Technique texts, snapped to measure boundaries like other staff events
     // (last text at a bar wins, matching the replace-on-insert UI; events past
     // the clip are dropped).
@@ -779,7 +809,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     }
 
     let width = sp.x(end) + 3.0;
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties, texts }
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties, texts, glisses }
 }
 
 /// Fixed-grid x (staff spaces) for an onset, ignoring inserts (test reference
@@ -1986,5 +2016,46 @@ mod tests {
         let trill_down = sl.glyphs.iter().find(|g| g.glyph == Glyph::OrnamentTrill && g.x > 10.0).expect("trill down");
         assert_eq!(trill_up.y, -0.75);
         assert_eq!(trill_down.y, -1.25);
+    }
+
+    #[test]
+    fn glissando_layout_lines() {
+        use indexmap::IndexMap;
+        let mut n1 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4));
+        n1.gliss_to_next = true;
+        let n2 = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), p(Step::D, 0, 4));
+
+        let mut n3 = Note::single(NoteId(3), MusicalTime::quarters(2), MusicalDuration::quarters(1), p(Step::E, 0, 4));
+        n3.gliss_to_next = true;
+
+        let n4 = Note::single(NoteId(4), MusicalTime::quarters(4), MusicalDuration::quarters(1), p(Step::F, 0, 4));
+
+        let elements = vec![
+            Element::Note(n1),
+            Element::Note(n2),
+            Element::Note(n3),
+            Element::Rest(crate::note::Rest {
+                onset: MusicalTime::quarters(3),
+                duration: MusicalDuration::quarters(1),
+            }),
+            Element::Note(n4),
+        ];
+
+        let mut voices = IndexMap::new();
+        voices.insert(
+            crate::ids::VoiceId(0),
+            crate::staff::Voice { index: 0, elements },
+        );
+        let staff = Staff { voices, clef: Clef::Treble, default_key: KeySignature { fifths: 0 }, events: vec![] };
+
+        let sl = layout_staff(&staff, MusicalDuration::quarters(5), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.glisses.len(), 1);
+        let gl = &sl.glisses[0];
+
+        assert!((gl.x0 - 7.48).abs() < 1e-4);
+        assert!((gl.y0 - 5.0).abs() < 1e-4);
+        assert!((gl.x1 - 11.7).abs() < 1e-4);
+        assert!((gl.y1 - 4.5).abs() < 1e-4);
     }
 }

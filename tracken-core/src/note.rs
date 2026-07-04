@@ -41,6 +41,8 @@ pub struct Note {
     pub pitches: SmallVec<[Pitch; 1]>,
     #[serde(default)]
     pub tie_to_next: bool,
+    #[serde(default)]
+    pub gliss_to_next: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub articulation: Option<ArticulationId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -59,6 +61,7 @@ impl Note {
             duration,
             pitches: smallvec![pitch],
             tie_to_next: false,
+            gliss_to_next: false,
             articulation: None,
             markings: Vec::new(),
             cut_prev: false,

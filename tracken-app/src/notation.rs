@@ -124,6 +124,15 @@ pub fn draw_layout(
                 .thickness(1.5)
                 .build();
         }
+        for gl in &ps.staff.glisses {
+            let x0 = ox + gl.x0 * space;
+            let y0 = oy + gl.y0 * space;
+            let x1 = ox + gl.x1 * space;
+            let y1 = oy + gl.y1 * space;
+            dl.add_line([x0, y0], [x1, y1], palette.color(Some(gl.voice)))
+                .thickness(stem_thick)
+                .build();
+        }
 
         // Technique texts: prose in the UI font, so drawn before the Leland
         // push (the SMuFL ascent offset doesn't apply).

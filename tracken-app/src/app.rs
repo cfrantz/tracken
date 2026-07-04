@@ -985,6 +985,11 @@ impl App {
                 }
             }
             ui.separator();
+            let gliss_selected = self.targets_all_have_gliss();
+            if ui.menu_item_config("Gliss to next").selected(gliss_selected).build() {
+                self.toggle_gliss();
+            }
+            ui.separator();
             if ui.menu_item("Pitch offset...") {
                 let cents = self.targets().first().and_then(|&nid| {
                     self.locate_note(nid).and_then(|(_, _, _, note)| {
@@ -1720,6 +1725,24 @@ impl App {
         true
     }
 
+    /// Check if all targets have glissando enabled.
+    fn targets_all_have_gliss(&self) -> bool {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return false;
+        }
+        for &nid in &targets {
+            if let Some((_, _, _, note)) = self.locate_note(nid) {
+                if !note.gliss_to_next {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Toggle a marking on the selected/targeted notes.
     fn toggle_marking(&mut self, marking: Marking) {
         let targets = self.targets();
@@ -1929,6 +1952,24 @@ impl App {
         for nid in targets {
             if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
                 note.tie_to_next = !note.tie_to_next;
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Toggle gliss-to-next on the target notes.
+    fn toggle_gliss(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let every_target_has_it = self.targets_all_have_gliss();
+        self.history.begin("gliss");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                note.gliss_to_next = !every_target_has_it;
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }
         }

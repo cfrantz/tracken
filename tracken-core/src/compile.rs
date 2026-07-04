@@ -117,6 +117,7 @@ pub fn lower_note(
     tempo: &TempoMap,
     dynamic: Option<Dynamic>,
     key: KeySignature,
+    gliss_target: Option<i32>,
 ) {
     let on = seconds_at(tempo, base + note.onset);
     let dur = if note.markings.contains(&Marking::Staccato) {
@@ -181,6 +182,31 @@ pub fn lower_note(
             out.push(PerfEvent { time: on, channel, msg: PerfMsg::NoteOn { key: key_val, velocity } });
             out.push(PerfEvent { time: off, channel, msg: PerfMsg::NoteOff { key: key_val } });
         }
+        // Gliss ramp: from the note's own bend to the next note's nominal
+        // pitch (which restates its own bend at onset). One ramp per note —
+        // it follows the first pitch, since one channel carries one bend.
+        if note.gliss_to_next {
+            if let (Some(target), Some(pitch)) = (gliss_target, note.pitches.first()) {
+                let units_per_semi = 8192.0 / crate::perf::BEND_RANGE_SEMITONES as f64;
+                let start_units = pitch.cents.unwrap_or(0) as f64 / 100.0 * units_per_semi;
+                let end_units = (target - pitch.midi()) as f64 * units_per_semi;
+                for step in 1..=16 {
+                    let ticks = note.onset.0 + (dur * step) / 16;
+                    let event_time = seconds_at(tempo, base + MusicalTime(ticks));
+                    if event_time > off {
+                        continue;
+                    }
+                    let t_frac = step as f64 / 16.0;
+                    let interpolated = start_units + t_frac * (end_units - start_units);
+                    let bend_val = interpolated.round().clamp(-8191.0, 8191.0) as i16;
+                    out.push(PerfEvent {
+                        time: event_time,
+                        channel,
+                        msg: PerfMsg::PitchBend { value: bend_val },
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -216,6 +242,7 @@ fn merge_tied(elements: &[Element]) -> Vec<Note> {
             if nxt.onset.0 == cur_end && same_pitches(&cur, nxt) {
                 cur.duration = MusicalDuration(cur.duration.0 + nxt.duration.0);
                 cur.tie_to_next = nxt.tie_to_next;
+                cur.gliss_to_next = nxt.gliss_to_next;
                 i += 1;
             } else {
                 break;
@@ -308,8 +335,15 @@ fn lower_part(
     keys.sort_by_key(|(t, _)| *t);
     for voice in part.staff.voices.values() {
         let channel = channel_for(track, voice.index);
-        for n in merge_tied(&voice.elements) {
-            let program = resolve_articulation(&n, &texts, instrument);
+        let merged = merge_tied(&voice.elements);
+        for i in 0..merged.len() {
+            let n = &merged[i];
+            let gliss_target = if i + 1 < merged.len() {
+                merged[i + 1].pitches.first().map(|p| p.midi())
+            } else {
+                None
+            };
+            let program = resolve_articulation(n, &texts, instrument);
             let dynamic = dyns.iter().rev().find(|(t, _)| *t <= n.onset).map(|(_, d)| *d);
             let key = keys
                 .iter()
@@ -317,7 +351,7 @@ fn lower_part(
                 .find(|(t, _)| *t <= n.onset)
                 .map(|(_, k)| *k)
                 .unwrap_or(part.staff.default_key);
-            lower_note(events, &n, channel, transpose, program, track.state.gain, base, &comp.tempo_map, dynamic, key);
+            lower_note(events, n, channel, transpose, program, track.state.gain, base, &comp.tempo_map, dynamic, key, gliss_target);
         }
     }
 }
@@ -763,7 +797,7 @@ mod tests {
         note1.markings.push(Marking::Trill);
 
         let mut out1 = Vec::new();
-        lower_note(&mut out1, &note1, 0, 0, program, 1.0, MusicalTime::quarters(0), &tempo, None, KeySignature { fifths: 0 });
+        lower_note(&mut out1, &note1, 0, 0, program, 1.0, MusicalTime::quarters(0), &tempo, None, KeySignature { fifths: 0 }, None);
 
         // 2 setup events (Program, PitchBend) + 16 NoteOn/NoteOff events (8 segments) = 18 total
         assert_eq!(out1.len(), 18);
@@ -816,7 +850,7 @@ mod tests {
         note2.markings.push(Marking::Trill);
 
         let mut out2 = Vec::new();
-        lower_note(&mut out2, &note2, 0, 0, program, 1.0, MusicalTime::quarters(0), &tempo, None, KeySignature { fifths: 1 });
+        lower_note(&mut out2, &note2, 0, 0, program, 1.0, MusicalTime::quarters(0), &tempo, None, KeySignature { fifths: 1 }, None);
 
         assert_eq!(out2.len(), 18);
         for i in 0..8 {
@@ -829,5 +863,61 @@ mod tests {
                 other => panic!("expected NoteOn, got {:?}", other),
             }
         }
+    }
+
+    #[test]
+    fn glissando_compile_ramp() {
+        let mut c = one_note_comp();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+        let v = part.staff.voices.values_mut().next().unwrap();
+
+        // Note 1: C4 (midi 60) glissando to next
+        let mut n1 = Note::single(NoteId(10), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        n1.gliss_to_next = true;
+
+        // Note 2: C5 (midi 72)
+        let n2 = Note::single(NoteId(11), MusicalTime::quarters(1), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 5));
+
+        v.elements = vec![Element::Note(n1), Element::Note(n2)];
+
+        let perf = compile(&c);
+
+        let bends: Vec<(f64, i16)> = perf
+            .events
+            .iter()
+            .filter_map(|e| match e.msg {
+                PerfMsg::PitchBend { value } => Some((e.time, value)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(bends.len(), 18);
+        assert_eq!(bends[0], (0.0, 0));
+
+        let mut last_val = bends[0].1;
+        for i in 1..=16 {
+            let (t, val) = bends[i];
+            let expected_time = i as f64 * 0.03125;
+            assert!((t - expected_time).abs() < 1e-4);
+            assert!(val >= last_val, "Ramp must be monotonic: val={} last_val={}", val, last_val);
+            last_val = val;
+        }
+
+        assert_eq!(bends[16].1, 4096);
+        assert_eq!(bends[17], (0.5, 0));
+    }
+
+    #[test]
+    fn merge_tied_carries_gliss() {
+        let mut n0 = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        n0.tie_to_next = true;
+
+        let mut n1 = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        n1.gliss_to_next = true;
+
+        let merged = merge_tied(&[Element::Note(n0), Element::Note(n1)]);
+        assert_eq!(merged.len(), 1, "tied pair merges to one note");
+        assert_eq!(merged[0].duration, MusicalDuration::quarters(2));
+        assert!(merged[0].gliss_to_next, "gliss_to_next flag is carried forward");
     }
 }
