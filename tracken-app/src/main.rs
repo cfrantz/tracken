@@ -52,8 +52,9 @@ fn main() {
     let fa_bytes =
         std::fs::read("assets/fontawesome-webfont.ttf").expect("assets/fontawesome-webfont.ttf present");
     // Transport block (step/fast backward/forward, backward, play, pause,
-    // stop, forward, eject) plus the "bars" drag grip.
-    static FA_RANGE: [u32; 5] = [0xf048, 0xf052, 0xf0c9, 0xf0c9, 0];
+    // stop, forward, eject), the "bars" drag grip, and the follow-playback
+    // location arrow.
+    static FA_RANGE: [u32; 7] = [0xf048, 0xf052, 0xf0c9, 0xf0c9, 0xf124, 0xf124, 0];
     imgui_context.fonts().add_font(&[
         imgui::FontSource::DefaultFontData {
             config: Some(imgui::FontConfig { size_pixels: 13.0 * hidpi, ..Default::default() }),

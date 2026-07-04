@@ -38,6 +38,10 @@ impl App {
             return;
         };
 
+        // While a programmatic switch is in flight (SET_SELECTED lands this
+        // frame), the previous tab still reports selected for one frame; the
+        // reverse-sync below must not treat that as a user click and revert.
+        let switching = self.pending_tab.is_some();
         for id in self.open_clips.clone() {
             let Some(name) = self.comp.clips.get(&id).map(|c| c.name.clone()) else { continue };
             let mut open = true;
@@ -56,7 +60,7 @@ impl App {
                 self.rename_buf = name.clone();
                 ui.open_popup(format!("fragctx{}", id.0));
             }
-            if selected && self.clip != id {
+            if selected && self.clip != id && !switching {
                 self.select_clip(id);
             }
             self.fragment_context_menu(ui, id);

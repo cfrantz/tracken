@@ -526,7 +526,19 @@ impl App {
         self.active_voice = 0;
         self.cursor = MusicalTime::ZERO;
         self.selection.clear();
-        self.recompute();
+        // Refresh the layout, but only swap the engine performance in
+        // Fragment scope (the fragment tracks the open clip). The composition
+        // performance doesn't depend on the viewed clip, and swapping it
+        // mid-playback cuts every sounding note (follow-mode switches tabs
+        // while the arrangement plays).
+        if let Some(clip) = self.comp.clips.get(&self.clip) {
+            self.layout = layout_clip(clip, &self.metrics);
+        }
+        if self.play_scope == PlayScope::Fragment {
+            if let Some(e) = &self.engine {
+                e.set_performance(compile_clip(&self.comp, self.clip));
+            }
+        }
     }
 
     fn follow_playback_logic(&mut self) {
@@ -640,9 +652,10 @@ impl App {
             if let Some(first) = self.comp.clips.keys().next().copied() {
                 self.select_clip(first);
             }
-        } else {
-            self.recompute();
         }
+        // Placements were removed, so the composition performance changed;
+        // select_clip deliberately no longer refreshes it.
+        self.recompute();
     }
 
     fn transport_row(&mut self, ui: &imgui::Ui) {
