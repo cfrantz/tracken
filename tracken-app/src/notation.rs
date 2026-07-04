@@ -14,6 +14,11 @@ pub const ASCENT_PER_SPACE: f32 = 8.048;
 
 const STAFF_RGBA: [f32; 4] = [0.82, 0.82, 0.88, 1.0];
 const BARLINE_RGBA: [f32; 4] = [0.72, 0.72, 0.80, 1.0];
+/// Barlines and gridlines are drawn thicker than staff/ledger lines so they
+/// stay legible against dense note content.
+const EMPHASIS_LINE_THICK: f32 = 3.0;
+/// Measure numbers above the top staff's barlines.
+const MEASURE_NUM_RGBA: [f32; 4] = [0.62, 0.62, 0.70, 0.9];
 
 /// Colors indexed by voice (drives the VPG color-by-voice display).
 pub struct VoicePalette(pub Vec<[f32; 4]>);
@@ -77,7 +82,7 @@ pub fn draw_layout(
                     break;
                 }
                 let x = origin[0] + xs * space;
-                dl.add_line([x, top], [x, bot], opts.grid_color).thickness(1.0).build();
+                dl.add_line([x, top], [x, bot], opts.grid_color).thickness(EMPHASIS_LINE_THICK).build();
                 onset = MusicalTime(onset.0 + opts.grid_div.0);
                 guard += 1;
             }
@@ -93,9 +98,16 @@ pub fn draw_layout(
             let y = oy + i as f32 * space;
             dl.add_line([ox, y], [ox + ps.staff.width * space, y], STAFF_RGBA).thickness(line_thick).build();
         }
-        for &bx in &ps.staff.barlines {
+        let n_barlines = ps.staff.barlines.len();
+        for (bi, &bx) in ps.staff.barlines.iter().enumerate() {
             let x = ox + bx * space;
-            dl.add_line([x, oy], [x, oy + 4.0 * space], BARLINE_RGBA).thickness(line_thick).build();
+            dl.add_line([x, oy], [x, oy + 4.0 * space], BARLINE_RGBA).thickness(EMPHASIS_LINE_THICK).build();
+            // Measure number above the top staff. barlines[bi] begins measure
+            // bi + 2 (measure 1 has no barline before it); the last barline is
+            // the terminal one and begins no measure, so skip it.
+            if si == 0 && bi + 1 < n_barlines {
+                dl.add_text([x + 3.0, oy - 1.75 * space], MEASURE_NUM_RGBA, format!("{}", bi + 2));
+            }
         }
         for l in &ps.staff.ledgers {
             let y = oy + l.y * space;
