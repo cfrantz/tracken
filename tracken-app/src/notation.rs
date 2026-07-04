@@ -134,6 +134,24 @@ pub fn draw_layout(
                 .build();
         }
 
+        for t in &ps.staff.tuplets {
+            let color = palette.color(Some(t.voice));
+            let x0_s = ox + t.x0 * space;
+            let x1_s = ox + t.x1 * space;
+            let mid_s = ox + ((t.x0 + t.x1) / 2.0) * space;
+            let y_line_s = oy + (t.y + 0.3) * space;
+            let y_hook_s = oy + (t.y + 0.3 + 0.75) * space;
+            let mid_left_s = mid_s - 0.9 * space;
+            let mid_right_s = mid_s + 0.9 * space;
+
+            if t.bracket {
+                dl.add_line([x0_s, y_hook_s], [x0_s, y_line_s], color).thickness(stem_thick).build();
+                dl.add_line([x0_s, y_line_s], [mid_left_s, y_line_s], color).thickness(stem_thick).build();
+                dl.add_line([mid_right_s, y_line_s], [x1_s, y_line_s], color).thickness(stem_thick).build();
+                dl.add_line([x1_s, y_line_s], [x1_s, y_hook_s], color).thickness(stem_thick).build();
+            }
+        }
+
         // Technique texts: prose in the UI font, so drawn before the Leland
         // push (the SMuFL ascent offset doesn't apply).
         for t in &ps.staff.texts {
@@ -152,6 +170,20 @@ pub fn draw_layout(
             let x = ox + g.x * space;
             let y = oy + g.y * space - ascent;
             dl.add_text([x, y], palette.color(g.voice), g.glyph.codepoint().to_string());
+        }
+        for t in &ps.staff.tuplets {
+            let n_str = t.n.to_string();
+            let digits_len = n_str.len();
+            let mid_x = (t.x0 + t.x1) / 2.0;
+            let start_x = mid_x - (digits_len - 1) as f32 * 0.7 / 2.0;
+            for (i, ch) in n_str.chars().enumerate() {
+                if let Some(digit) = ch.to_digit(10) {
+                    let g = tracken_core::smufl::Glyph::tuplet_digit(digit as u8);
+                    let x = ox + (start_x + i as f32 * 0.7) * space;
+                    let y = oy + t.y * space - ascent;
+                    dl.add_text([x, y], palette.color(Some(t.voice)), g.codepoint().to_string());
+                }
+            }
         }
     }
 }

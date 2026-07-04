@@ -72,11 +72,21 @@ pub enum Glyph {
     FermataAbove,
     FermataBelow,
     OrnamentTrill,
+    Tuplet0,
+    Tuplet1,
+    Tuplet2,
+    Tuplet3,
+    Tuplet4,
+    Tuplet5,
+    Tuplet6,
+    Tuplet7,
+    Tuplet8,
+    Tuplet9,
 }
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 56] = [
+    pub const ALL: [Glyph; 66] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -133,6 +143,16 @@ impl Glyph {
         Glyph::FermataAbove,
         Glyph::FermataBelow,
         Glyph::OrnamentTrill,
+        Glyph::Tuplet0,
+        Glyph::Tuplet1,
+        Glyph::Tuplet2,
+        Glyph::Tuplet3,
+        Glyph::Tuplet4,
+        Glyph::Tuplet5,
+        Glyph::Tuplet6,
+        Glyph::Tuplet7,
+        Glyph::Tuplet8,
+        Glyph::Tuplet9,
     ];
 
     /// The time-signature digit glyph for `d` (0-9).
@@ -148,6 +168,22 @@ impl Glyph {
             7 => Glyph::TimeSig7,
             8 => Glyph::TimeSig8,
             _ => Glyph::TimeSig9,
+        }
+    }
+
+    /// The tuplet digit glyph for `d` (0-9).
+    pub fn tuplet_digit(d: u8) -> Glyph {
+        match d {
+            0 => Glyph::Tuplet0,
+            1 => Glyph::Tuplet1,
+            2 => Glyph::Tuplet2,
+            3 => Glyph::Tuplet3,
+            4 => Glyph::Tuplet4,
+            5 => Glyph::Tuplet5,
+            6 => Glyph::Tuplet6,
+            7 => Glyph::Tuplet7,
+            8 => Glyph::Tuplet8,
+            _ => Glyph::Tuplet9,
         }
     }
 
@@ -227,6 +263,16 @@ impl Glyph {
             FermataAbove => '\u{E4C0}',
             FermataBelow => '\u{E4C1}',
             OrnamentTrill => '\u{E566}',
+            Tuplet0 => '\u{E880}',
+            Tuplet1 => '\u{E881}',
+            Tuplet2 => '\u{E882}',
+            Tuplet3 => '\u{E883}',
+            Tuplet4 => '\u{E884}',
+            Tuplet5 => '\u{E885}',
+            Tuplet6 => '\u{E886}',
+            Tuplet7 => '\u{E887}',
+            Tuplet8 => '\u{E888}',
+            Tuplet9 => '\u{E889}',
         }
     }
 
@@ -290,6 +336,16 @@ impl Glyph {
             FermataAbove => "fermataAbove",
             FermataBelow => "fermataBelow",
             OrnamentTrill => "ornamentTrill",
+            Tuplet0 => "tuplet0",
+            Tuplet1 => "tuplet1",
+            Tuplet2 => "tuplet2",
+            Tuplet3 => "tuplet3",
+            Tuplet4 => "tuplet4",
+            Tuplet5 => "tuplet5",
+            Tuplet6 => "tuplet6",
+            Tuplet7 => "tuplet7",
+            Tuplet8 => "tuplet8",
+            Tuplet9 => "tuplet9",
         }
     }
 }

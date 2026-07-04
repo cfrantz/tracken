@@ -180,6 +180,17 @@ pub struct GlissLine {
     pub voice: u8,
 }
 
+/// A tuplet numeral and optional bracket marking a run of non-dyadic notes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TupletMark {
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
+    pub n: u32,
+    pub bracket: bool,
+    pub voice: u8,
+}
+
 /// Stacking order for articulation marks: closest to the notehead first,
 /// fermata always outermost.
 fn marking_order(m: &Marking) -> usize {
@@ -228,6 +239,7 @@ struct StemCand {
     top: f32,    // highest notehead y (smallest)
     bottom: f32, // lowest notehead y (largest)
     flags: u8,
+    tuplet: Option<(u32, u32)>,
 }
 
 /// Pickable region for a note (staff-relative spaces).
@@ -260,6 +272,8 @@ pub struct StaffLayout {
     /// Technique texts drawn above the staff (rendered with the UI font, not
     /// SMuFL glyphs).
     pub texts: Vec<TextLabel>,
+    /// Tuplet markings (numerals and brackets) above the staff.
+    pub tuplets: Vec<TupletMark>,
 }
 
 /// A prose label positioned in staff space (x, y = its top-left corner).
@@ -601,7 +615,16 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                     if stemmed {
                         let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
                         let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                        cands.push(StemCand { voice: v.index, onset: n.onset.0, x, nw, top, bottom, flags });
+                        cands.push(StemCand {
+                            voice: v.index,
+                            onset: n.onset.0,
+                            x,
+                            nw,
+                            top,
+                            bottom,
+                            flags,
+                            tuplet: tuplet_factor(n.duration.0),
+                        });
                     }
                 }
             }
@@ -628,6 +651,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
             && cands[j].voice == v
             && cands[j].flags >= 1
             && (cands[j].onset / beat).floor().to_integer() == beat_idx
+            && cands[j].tuplet == cands[i].tuplet
         {
             j += 1;
         }
@@ -736,11 +760,134 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     let mut barlines: Vec<f32> = measure_starts(meter, length).iter().skip(1).map(|s| sp.gap_start(*s)).collect();
     barlines.push(sp.gap_start(end));
 
-    // Auto-derived rests, per voice, filling gaps per the meter.
+    // Auto-derived rests and tuplet markings grouping
     let mut rests = Vec::new();
+    let mut tuplets = Vec::new();
     for v in &voices {
-        for (onset, glyph, y) in voice_rests(v, length, meter) {
+        let vr = voice_rests(v, length, meter);
+        for &(onset, glyph, y) in &vr {
             rests.push(GlyphInstance { glyph, x: sp.x(onset), y, voice: Some(v.index) });
+        }
+
+        // Collect notes and user-rests from v.elements
+        let mut items = Vec::new();
+        for el in &v.elements {
+            match el {
+                Element::Note(n) => {
+                    let (head, _, _, _) = classify(n.duration.0);
+                    let nw = m.notehead_width(head);
+                    let x = sp.x(n.onset);
+                    items.push((n.onset.0, n.duration.0, x, x + nw));
+                }
+                Element::Rest(r) => {
+                    let x = sp.x(r.onset);
+                    items.push((r.onset.0, r.duration.0, x, x));
+                }
+            }
+        }
+
+        // Collect derived rests
+        let mut derived_rest_onsets = Vec::new();
+        for &(onset, _glyph, _y) in &vr {
+            let x = sp.x(onset);
+            derived_rest_onsets.push((onset.0, x));
+        }
+
+        // Combine and sort
+        let mut timeline: Vec<(Rational64, Option<Rational64>, f32, f32)> = Vec::new();
+        for (onset, dur, x0, x1) in items {
+            timeline.push((onset, Some(dur), x0, x1));
+        }
+        for (onset, x) in derived_rest_onsets {
+            timeline.push((onset, None, x, x));
+        }
+        timeline.sort_by_key(|item| item.0);
+
+        // Fill missing durations for derived rests
+        let mut final_timeline = Vec::new();
+        for idx in 0..timeline.len() {
+            let (onset, opt_dur, x0, x1) = timeline[idx];
+            let duration = match opt_dur {
+                Some(d) => d,
+                None => {
+                    if idx + 1 < timeline.len() {
+                        timeline[idx + 1].0 - onset
+                    } else {
+                        length.0 - onset
+                    }
+                }
+            };
+            final_timeline.push((onset, duration, x0, x1));
+        }
+
+        // Walk and group
+        let mut idx = 0;
+        while idx < final_timeline.len() {
+            let (onset, dur, x0, x1) = final_timeline[idx];
+            if let Some((n, _m_val)) = tuplet_factor(dur) {
+                let mut group = vec![(onset, dur, x0, x1)];
+                let mut accumulated_span = dur;
+                let mut j = idx + 1;
+                while j < final_timeline.len() {
+                    let (next_onset, next_dur, next_x0, next_x1) = final_timeline[j];
+                    let prev_item = group.last().unwrap();
+                    let gapless = next_onset == prev_item.0 + prev_item.1;
+                    let same_n = tuplet_factor(next_dur).map(|(next_n, _)| next_n) == Some(n);
+                    if gapless && same_n {
+                        group.push((next_onset, next_dur, next_x0, next_x1));
+                        accumulated_span += next_dur;
+                        j += 1;
+                        if odd_part(accumulated_span) == 1 {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+
+                // Compute x0, x1 for the mark
+                let x0_mark = group.iter().map(|item| item.2).fold(f32::INFINITY, f32::min);
+                let x1_mark = group.iter().map(|item| item.3).fold(f32::NEG_INFINITY, f32::max);
+
+                // Compute bracket
+                let bracket = !beams.iter().any(|b| {
+                    b.voice == v.index && b.x0 <= x0_mark + 1.2 && b.x1 >= x1_mark - 1.2
+                });
+
+                // Compute y
+                let mut mark_y = -1.0_f32;
+                for s in &stems {
+                    if s.x >= x0_mark - 0.01 && s.x <= x1_mark + 0.01 {
+                        let stem_top = s.y0.min(s.y1);
+                        mark_y = mark_y.min(stem_top - 0.75);
+                    }
+                }
+                for b in &beams {
+                    if b.x1 >= x0_mark - 0.01 && b.x0 <= x1_mark + 0.01 {
+                        mark_y = mark_y.min(b.y - 0.75);
+                    }
+                }
+                for g in &glyphs {
+                    if matches!(g.glyph, Glyph::NoteheadWhole | Glyph::NoteheadHalf | Glyph::NoteheadBlack) {
+                        if g.x >= x0_mark - 0.01 && g.x <= x1_mark + 0.01 {
+                            mark_y = mark_y.min(g.y - 0.75);
+                        }
+                    }
+                }
+
+                tuplets.push(TupletMark {
+                    x0: x0_mark,
+                    x1: x1_mark,
+                    y: mark_y,
+                    n,
+                    bracket,
+                    voice: v.index,
+                });
+
+                idx = j;
+            } else {
+                idx += 1;
+            }
         }
     }
 
@@ -809,7 +956,7 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
     }
 
     let width = sp.x(end) + 3.0;
-    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties, texts, glisses }
+    StaffLayout { width, glyphs, stems, ledgers, hit_rects, rests, barlines, beams, ties, texts, glisses, tuplets }
 }
 
 /// Fixed-grid x (staff spaces) for an onset, ignoring inserts (test reference
@@ -2182,5 +2329,71 @@ mod tests {
         assert!((gl.y0 - 5.0).abs() < 1e-4);
         assert!((gl.x1 - 11.7).abs() < 1e-4);
         assert!((gl.y1 - 4.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_three_triplets_one_beat() {
+        let a = Note::single(NoteId(1), MusicalTime::frac(0, 3), MusicalDuration::frac(1, 3), p(Step::C, 0, 4));
+        let b = Note::single(NoteId(2), MusicalTime::frac(1, 3), MusicalDuration::frac(1, 3), p(Step::D, 0, 4));
+        let c = Note::single(NoteId(3), MusicalTime::frac(2, 3), MusicalDuration::frac(1, 3), p(Step::E, 0, 4));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b, c]), MusicalDuration::quarters(1), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.tuplets.len(), 1);
+        let m = &sl.tuplets[0];
+        assert_eq!(m.n, 3);
+        assert_eq!(m.bracket, false);
+        assert_eq!(sl.beams.len(), 1);
+        let b_line = &sl.beams[0];
+        assert_eq!(sl.stems.len(), 3);
+        assert!((b_line.x0 - sl.stems[0].x).abs() < 0.01);
+        assert!((b_line.x1 - sl.stems[2].x).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_three_quarter_triplets() {
+        let a = Note::single(NoteId(1), MusicalTime::frac(0, 3), MusicalDuration::frac(2, 3), p(Step::C, 0, 4));
+        let b = Note::single(NoteId(2), MusicalTime::frac(2, 3), MusicalDuration::frac(2, 3), p(Step::D, 0, 4));
+        let c = Note::single(NoteId(3), MusicalTime::frac(4, 3), MusicalDuration::frac(2, 3), p(Step::E, 0, 4));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b, c]), MusicalDuration::quarters(2), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.tuplets.len(), 1);
+        let m = &sl.tuplets[0];
+        assert_eq!(m.n, 3);
+        assert_eq!(m.bracket, true);
+        assert_eq!(sl.beams.len(), 0);
+    }
+
+    #[test]
+    fn test_mixed_straight_and_triplets() {
+        let a = Note::single(NoteId(1), MusicalTime::frac(0, 2), MusicalDuration::frac(1, 2), p(Step::C, 0, 4));
+        let b = Note::single(NoteId(2), MusicalTime::frac(1, 2), MusicalDuration::frac(1, 2), p(Step::D, 0, 4));
+        let c = Note::single(NoteId(3), MusicalTime::frac(1, 1), MusicalDuration::frac(1, 3), p(Step::E, 0, 4));
+        let d = Note::single(NoteId(4), MusicalTime::frac(4, 3), MusicalDuration::frac(1, 3), p(Step::F, 0, 4));
+        let e = Note::single(NoteId(5), MusicalTime::frac(5, 3), MusicalDuration::frac(1, 3), p(Step::G, 0, 4));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, b, c, d, e]), MusicalDuration::quarters(2), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.beams.len(), 2);
+        assert_eq!(sl.tuplets.len(), 1);
+        assert_eq!(sl.tuplets[0].n, 3);
+        let noteheads: Vec<f32> = sl.glyphs.iter().filter(|g| g.glyph == Glyph::NoteheadBlack).map(|g| g.x).collect();
+        assert_eq!(noteheads.len(), 5);
+        let m = &sl.tuplets[0];
+        assert!((m.x0 - noteheads[2]).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_triplet_with_rest() {
+        let a = Note::single(NoteId(1), MusicalTime::frac(0, 3), MusicalDuration::frac(1, 3), p(Step::C, 0, 4));
+        let c = Note::single(NoteId(2), MusicalTime::frac(2, 3), MusicalDuration::frac(1, 3), p(Step::E, 0, 4));
+        let sl = layout_staff(&staff_one_voice(Clef::Treble, vec![a, c]), MusicalDuration::quarters(1), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.tuplets.len(), 1);
+        let m = &sl.tuplets[0];
+        assert_eq!(m.n, 3);
+
+        let noteheads: Vec<f32> = sl.glyphs.iter().filter(|g| g.glyph == Glyph::NoteheadBlack).map(|g| g.x).collect();
+        assert_eq!(noteheads.len(), 2);
+        assert!((m.x0 - noteheads[0]).abs() < 0.01);
+        assert!((m.x1 - (noteheads[1] + FontMetrics::default().notehead_black_w)).abs() < 0.01);
     }
 }
