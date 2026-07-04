@@ -159,6 +159,7 @@ pub struct App {
     active_part: PartId,
     active_voice: u8,
     duration: MusicalDuration,
+    dots: u8,
     grid: MusicalDuration,
     base_octave: i8,
     show_rests: bool,
@@ -221,6 +222,7 @@ impl App {
             active_part,
             active_voice: 0,
             duration: MusicalDuration::quarters(1),
+            dots: 0,
             grid: MusicalDuration::quarters(1),
             base_octave: 4,
             show_rests: true,
@@ -483,8 +485,10 @@ impl App {
         if let Some(clip) = self.comp.clips.get(&self.clip) {
             self.layout = layout_clip(clip, &self.metrics);
         }
-        self.open_clips = vec![self.clip];
-        self.pending_tab = None;
+        self.open_clips = self.comp.clips.keys().copied().collect();
+        // Every clip gets a tab, but the first stays selected (AUTO_SELECT_NEW_TABS
+        // would otherwise land on the last one).
+        self.pending_tab = Some(self.clip);
         // The opened file may name a different SoundFont.
         self.rebuild_engine();
     }
@@ -526,6 +530,15 @@ impl App {
                 }
             }
         }
+    }
+
+    fn effective_duration(&self) -> MusicalDuration {
+        let mult = match self.dots {
+            1 => MusicalDuration::frac(3, 2),
+            2 => MusicalDuration::frac(7, 4),
+            _ => MusicalDuration::frac(1, 1),
+        };
+        MusicalDuration(self.duration.0 * mult.0)
     }
 
     fn new_clip(&mut self) {
@@ -624,6 +637,12 @@ impl App {
             if selected_button(ui, label, self.duration == dur) {
                 self.set_duration(dur);
             }
+        }
+
+        ui.same_line();
+        let dot_label = if self.dots == 2 { "··" } else { "·" };
+        if selected_button(ui, dot_label, self.dots > 0) {
+            self.set_dots((self.dots + 1) % 3);
         }
 
         ui.same_line();
@@ -1112,6 +1131,10 @@ impl App {
             }
         }
 
+        if ui.is_key_pressed_no_repeat(Key::Period) {
+            self.set_dots((self.dots + 1) % 3);
+        }
+
         if ui.is_key_pressed_no_repeat(Key::UpArrow) {
             self.transpose_selected(if shift { 12 } else { 1 });
         }
@@ -1193,7 +1216,7 @@ impl App {
             self.history.commit();
         }
         if self.chord_any {
-            self.cursor = onset + self.duration;
+            self.cursor = onset + self.effective_duration();
         }
         self.chord_single_note = None;
         self.chord_any = false;
@@ -1443,7 +1466,7 @@ impl App {
         // Choose the target voice.
         let vidx = if is_vpg {
             let staff = &self.comp.clips.get(&self.clip)?.parts.get(&part)?.staff;
-            match assign(staff, members, onset, self.duration) {
+            match assign(staff, members, onset, self.effective_duration()) {
                 VoiceAssignment::Assign(vi) => vi,
                 VoiceAssignment::Rejected(_) => {
                     self.status = format!("VPG full at {:.2}q", onset.as_quarters_f64());
@@ -1457,7 +1480,7 @@ impl App {
         let audition = self.audition_for(track_id, vidx, pitch);
 
         if is_vpg {
-            let note = Note::single(self.comp.ids.fresh(), onset, self.duration, pitch);
+            let note = Note::single(self.comp.ids.fresh(), onset, self.effective_duration(), pitch);
             let at = self.sorted_at(part, vid, onset);
             self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
         } else if let Some(nid) = self.chord_single_note {
@@ -1470,7 +1493,7 @@ impl App {
             }
         } else {
             let id: NoteId = self.comp.ids.fresh();
-            let note = Note::single(id, onset, self.duration, pitch);
+            let note = Note::single(id, onset, self.effective_duration(), pitch);
             let at = self.sorted_at(part, vid, onset);
             self.history.execute(&mut self.comp, Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }));
             self.chord_single_note = Some(id);
@@ -1521,8 +1544,18 @@ impl App {
         None
     }
 
+    fn set_dots(&mut self, dots: u8) {
+        self.dots = dots;
+        self.apply_duration();
+    }
+
     fn set_duration(&mut self, dur: MusicalDuration) {
         self.duration = dur;
+        self.apply_duration();
+    }
+
+    fn apply_duration(&mut self) {
+        let dur = self.effective_duration();
         let targets = self.targets();
         if targets.is_empty() {
             return;
