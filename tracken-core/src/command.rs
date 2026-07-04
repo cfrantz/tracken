@@ -14,6 +14,7 @@ use crate::composition::Composition;
 use crate::ids::{BackendId, ClipId, InstrumentId, NoteId, PartId, PlacementId, TrackId, VoiceId};
 use crate::instrument::Instrument;
 use crate::note::{Element, Note};
+use crate::staff::Voice;
 use crate::track::Track;
 
 /// A reversible edit on a [`Composition`].
@@ -666,6 +667,43 @@ impl Command for RemoveStaffEvent {
     }
 }
 
+/// Add a voice to a staff.
+#[derive(Debug)]
+pub struct AddVoice {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub id: VoiceId,
+    pub value: Voice,
+}
+impl Command for AddVoice {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        staff.voices.insert(self.id, self.value.clone());
+        Box::new(RemoveVoice { clip: self.clip, part: self.part, id: self.id })
+    }
+    fn label(&self) -> String {
+        "Add voice".to_string()
+    }
+}
+
+/// Remove a voice from a staff.
+#[derive(Debug)]
+pub struct RemoveVoice {
+    pub clip: ClipId,
+    pub part: PartId,
+    pub id: VoiceId,
+}
+impl Command for RemoveVoice {
+    fn apply(&self, comp: &mut Composition) -> Box<dyn Command> {
+        let staff = part_staff(comp, self.clip, self.part);
+        let value = staff.voices.shift_remove(&self.id).expect("voice must exist");
+        Box::new(AddVoice { clip: self.clip, part: self.part, id: self.id, value })
+    }
+    fn label(&self) -> String {
+        "Remove voice".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -996,6 +1034,59 @@ mod tests {
         match &voice_elements(&mut c, clip, part, voice)[0] {
             Element::Note(n) => assert_eq!(n.pitches[0].step, Step::C),
             _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn add_voice_round_trips() {
+        let (mut c, clip, part, voice) = comp_with_voice();
+        let mut h = History::default();
+        let new_voice_id = c.ids.fresh();
+        let before = c.clone();
+        let new_voice = Voice::new(1);
+        h.execute(&mut c, Box::new(AddVoice { clip, part, id: new_voice_id, value: new_voice }));
+
+        let staff = &c.clips[&clip].parts[&part].staff;
+        assert_eq!(staff.voices.len(), 2);
+        assert_eq!(staff.voices.keys().copied().collect::<Vec<_>>(), vec![voice, new_voice_id]);
+        assert_eq!(staff.voices[&new_voice_id].index, 1);
+
+        assert!(h.undo(&mut c));
+        assert_eq!(c, before);
+        assert_eq!(c.clips[&clip].parts[&part].staff.voices.keys().copied().collect::<Vec<_>>(), vec![voice]);
+
+        assert!(h.redo(&mut c));
+        let staff = &c.clips[&clip].parts[&part].staff;
+        assert_eq!(staff.voices.len(), 2);
+        assert_eq!(staff.voices.keys().copied().collect::<Vec<_>>(), vec![voice, new_voice_id]);
+        assert_eq!(staff.voices[&new_voice_id].index, 1);
+    }
+
+    #[test]
+    fn remove_voice_with_notes_round_trips() {
+        let (mut c, clip, part, voice) = comp_with_voice();
+        let mut h = History::default();
+
+        // Add some elements to the existing voice
+        let note_id = c.ids.fresh();
+        let n = Note::single(note_id, MusicalTime::quarters(0), MusicalDuration::quarters(1), Pitch::new(Step::C, 0, 4));
+        h.execute(&mut c, Box::new(InsertNote { clip, part, voice, at: 0, note: n }));
+
+        let before = c.clone();
+
+        // Remove the voice directly (via the inverse RemoveVoice)
+        h.execute(&mut c, Box::new(RemoveVoice { clip, part, id: voice }));
+        assert!(c.clips[&clip].parts[&part].staff.voices.is_empty());
+
+        // Undo restores the voice and its elements intact
+        assert!(h.undo(&mut c));
+        assert_eq!(c, before);
+        let staff = &c.clips[&clip].parts[&part].staff;
+        assert!(staff.voices.contains_key(&voice));
+        assert_eq!(staff.voices[&voice].elements.len(), 1);
+        match &staff.voices[&voice].elements[0] {
+            Element::Note(note) => assert_eq!(note.id, note_id),
+            _ => panic!("Expected a note"),
         }
     }
 }

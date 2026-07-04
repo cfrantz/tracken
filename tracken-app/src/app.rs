@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
     SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
-    SetPlacementStart, SetClef, SetKey, SetMeterMap, AddStaffEvent, RemoveStaffEvent,
+    SetPlacementStart, SetClef, SetKey, SetMeterMap, AddStaffEvent, RemoveStaffEvent, AddVoice,
 };
 use tracken_core::layout::{layout_clip, measure_starts, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
@@ -1540,7 +1540,20 @@ impl App {
         } else {
             self.active_voice
         };
-        let vid = self.voice_id_for_index(vidx)?;
+        let vid = match self.voice_id_for_index(vidx) {
+            Some(v) => v,
+            // A VPG member voice the staff doesn't have yet: create it in the
+            // open entry transaction (handle_keys began it).
+            None if is_vpg => {
+                let id: VoiceId = self.comp.ids.fresh();
+                self.history.execute(
+                    &mut self.comp,
+                    Box::new(AddVoice { clip: self.clip, part, id, value: Voice::new(vidx) }),
+                );
+                id
+            }
+            None => return None,
+        };
         let audition = self.audition_for(track_id, vidx, pitch);
 
         if is_vpg {
