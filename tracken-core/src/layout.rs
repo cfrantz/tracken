@@ -975,6 +975,14 @@ fn decompose_gap(start: Rational64, end: Rational64, meter: &MeterMap, out: &mut
     decompose_segment(seg_start, end, meter, out);
 }
 
+fn odd_part(val: Rational64) -> i64 {
+    let mut q = *val.denom();
+    while q % 2 == 0 {
+        q /= 2;
+    }
+    q.abs()
+}
+
 fn decompose_segment(start: Rational64, end: Rational64, meter: &MeterMap, out: &mut Vec<(MusicalTime, Glyph, f32)>) {
     if end <= start {
         return;
@@ -995,7 +1003,22 @@ fn decompose_segment(start: Rational64, end: Rational64, meter: &MeterMap, out: 
     let mut guard = 0;
     while t < end && guard < 1000 {
         let rem = end - t;
-        let d = durs.into_iter().find(|d| *d <= rem && is_multiple(t, *d)).unwrap_or(rem);
+        let mut d = durs.into_iter().find(|d| *d <= rem && is_multiple(t, *d));
+        if d.is_none() {
+            let mut n = odd_part(t);
+            if n == 1 {
+                n = odd_part(rem);
+            }
+            if n > 1 {
+                if let Some((n_val, m_val)) = tuplet_factor(Rational64::new(1, n)) {
+                    let scale = Rational64::new(m_val as i64, n_val as i64);
+                    d = durs.into_iter()
+                        .map(|x| x * scale)
+                        .find(|sd| *sd <= rem && is_multiple(t, *sd));
+                }
+            }
+        }
+        let d = d.unwrap_or(rem);
         let (glyph, y) = rest_glyph(MusicalDuration(d));
         out.push((MusicalTime(t), glyph, y));
         t += d;
@@ -1556,6 +1579,49 @@ mod tests {
         let halves = sl.rests.iter().filter(|g| g.glyph == Glyph::RestHalf).count();
         assert_eq!(quarters, 1, "one quarter rest on beat 2");
         assert_eq!(halves, 1, "one half rest on beats 3-4");
+    }
+
+    #[test]
+    fn tuplet_rests_for_non_dyadic_gaps() {
+        use crate::timing::MusicalDuration as D;
+        use crate::timing::MusicalTime as T;
+
+        // A voice with two 1/3-duration notes at onsets 0 and 2/3 (length 1 quarter):
+        // the derived rests contain exactly one rest at onset 1/3 with glyph Rest8th.
+        let n1 = Note::single(NoteId(1), T::quarters(0), D::frac(1, 3), p(Step::C, 0, 5));
+        let n2 = Note::single(NoteId(2), T::frac(2, 3), D::frac(1, 3), p(Step::C, 0, 5));
+        let staff = staff_one_voice(Clef::Treble, vec![n1, n2]);
+        let sl = layout_staff(&staff, D::quarters(1), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.rests.len(), 1);
+        assert_eq!(sl.rests[0].glyph, Glyph::Rest8th);
+
+        // Calculate expected x:
+        let spacing = Spacing {
+            gutter: NOTES_START + key_sig_width(staff.clef, staff.default_key) + initial_ts_extra(&MeterMap::default()),
+            inserts: boundary_inserts(std::iter::once(&staff), &MeterMap::default(), D::quarters(1)),
+        };
+        let expected_x = spacing.x(T::frac(1, 3));
+        assert!((sl.rests[0].x - expected_x).abs() < 1e-3);
+
+        // A voice whose single gap is 1/5 long at a 1/5-multiple onset: a Rest16th.
+        // Let's place it at onset 1/5, gap size 1/5:
+        // note 1: onset 0, duration 1/5
+        // note 2: onset 2/5, duration 3/5
+        let n3 = Note::single(NoteId(3), T::quarters(0), D::frac(1, 5), p(Step::C, 0, 5));
+        let n4 = Note::single(NoteId(4), T::frac(2, 5), D::frac(3, 5), p(Step::C, 0, 5));
+        let staff2 = staff_one_voice(Clef::Treble, vec![n3, n4]);
+        let sl2 = layout_staff(&staff2, D::quarters(1), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl2.rests.len(), 1);
+        assert_eq!(sl2.rests[0].glyph, Glyph::Rest16th);
+
+        let spacing2 = Spacing {
+            gutter: NOTES_START + key_sig_width(staff2.clef, staff2.default_key) + initial_ts_extra(&MeterMap::default()),
+            inserts: boundary_inserts(std::iter::once(&staff2), &MeterMap::default(), D::quarters(1)),
+        };
+        let expected_x2 = spacing2.x(T::frac(1, 5));
+        assert!((sl2.rests[0].x - expected_x2).abs() < 1e-3);
     }
 
     #[test]
