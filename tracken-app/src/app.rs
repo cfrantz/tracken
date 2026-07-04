@@ -180,6 +180,9 @@ pub struct App {
     play_scope: PlayScope,
     follow_playback: bool,
     playhead_content_x: Option<f32>,
+    /// Arranger playhead x in child-content space (scroll-independent), set
+    /// while the playhead is drawn; drives the arranger page-flip.
+    arr_playhead_x: Option<f32>,
 
     // chord-in-progress state
     held: HashMap<i32, (u8, u8)>, // semitone offset -> (channel, midi key) sounding
@@ -247,6 +250,7 @@ impl App {
             play_scope: PlayScope::Composition,
             follow_playback: false,
             playhead_content_x: None,
+            arr_playhead_x: None,
             held: HashMap::new(),
             chord_onset: None,
             chord_single_note: None,
@@ -384,7 +388,27 @@ impl App {
                 ui.same_line();
                 ui.text_disabled("drag: x=time, y=remap track  |  right-click: transpose/delete");
                 ui.separator();
-                self.arranger_canvas(ui);
+                // Scroll region so an arrangement wider (or taller) than the
+                // window stays reachable; the transport row above stays fixed.
+                ui.child_window("arr_scroll")
+                    .size([0.0, 0.0])
+                    .horizontal_scrollbar(true)
+                    .build(|| {
+                        self.arranger_canvas(ui);
+                        // Page-flip the arranger with the playhead during
+                        // playback (always — unlike the clip editor, this is
+                        // not gated on the follow toggle). Same 90%/10%
+                        // thresholds as the clip editor.
+                        if let Some(x) = self.arr_playhead_x {
+                            if self.engine.as_ref().is_some_and(|e| e.is_playing()) {
+                                let vis = ui.window_size()[0];
+                                let sx = ui.scroll_x();
+                                if x > sx + 0.9 * vis || x < sx {
+                                    ui.set_scroll_x((x - 0.1 * vis).max(0.0));
+                                }
+                            }
+                        }
+                    });
             });
 
         self.tracks_panel(ui);
@@ -2281,6 +2305,7 @@ impl App {
     // ---- arranger ----
 
     fn arranger_canvas(&mut self, ui: &imgui::Ui) {
+        self.arr_playhead_x = None;
         let tracks: Vec<TrackId> = self.comp.tracks.keys().copied().collect();
         let names: Vec<String> = self.comp.tracks.values().map(|t| t.name.clone()).collect();
         let (beat_px, lane_h, gutter) = (ARR_BEAT_PX, ARR_LANE_H, ARR_GUTTER);
@@ -2357,8 +2382,10 @@ impl App {
         if let Some(e) = &self.engine {
             let bpm = self.comp.tempo_map.points.first().map(|p| p.bpm).unwrap_or(120.0);
             let beats = e.playhead_seconds() * bpm / 60.0;
-            let x = gx + gutter + beats as f32 * beat_px;
+            let content_x = gutter + beats as f32 * beat_px;
+            let x = gx + content_x;
             dl.add_line([x, top], [x, top + lanes_h], [0.9, 0.3, 0.3, 0.9]).thickness(1.5).build();
+            self.arr_playhead_x = Some(content_x);
         }
 
         ui.invisible_button("arr_canvas", [content_w, ARR_RULER_H + lanes_h + 8.0]);
