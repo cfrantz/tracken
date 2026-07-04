@@ -1747,6 +1747,26 @@ impl App {
         });
     }
 
+    /// Apply `cents` to every pitch of `note`, and materialize or drop its
+    /// `cents_label` so the invariant "non-zero cents ⇔ a label box" holds. The
+    /// label's id is minted from `comp.ids`; it lives in the returned note (and
+    /// thus in the `SetNote` value), so undo/redo carry it correctly.
+    fn note_with_cents(&mut self, mut note: Note, cents: Option<i16>) -> Note {
+        for p in &mut note.pitches {
+            p.cents = cents;
+        }
+        match cents {
+            Some(c) if c != 0 => {
+                if note.cents_label.is_none() {
+                    let id = self.comp.ids.fresh();
+                    note.cents_label = Some(TextEvent::default_cents_label(id));
+                }
+            }
+            _ => note.cents_label = None,
+        }
+        note
+    }
+
     /// Set (or clear, with `None`) the cents offset on every pitch of the
     /// selected/targeted notes, as one undo step.
     fn apply_cents(&mut self, cents: Option<i16>) {
@@ -1756,16 +1776,28 @@ impl App {
         }
         self.history.begin("pitch offset");
         for nid in targets {
-            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
-                for p in &mut note.pitches {
-                    p.cents = cents;
-                }
+            if let Some((part, vid, _, note)) = self.locate_note(nid) {
+                let note = self.note_with_cents(note, cents);
                 self.history.execute(
                     &mut self.comp,
                     Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }),
                 );
             }
         }
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Set/clear cents on a single note (used by the annotation inspector), as
+    /// one undo step. Clearing drops the box.
+    fn set_cents_on_note(&mut self, note_id: NoteId, cents: Option<i16>) {
+        let Some((part, vid, _, note)) = self.locate_note(note_id) else { return };
+        let note = self.note_with_cents(note, cents);
+        self.history.begin("pitch offset");
+        self.history.execute(
+            &mut self.comp,
+            Box::new(SetNote { clip: self.clip, part, voice: vid, note: note_id, value: note }),
+        );
         self.history.commit();
         self.recompute();
     }
@@ -2698,6 +2730,19 @@ impl App {
             if self.te_edit.as_ref().map(|(bid, _)| *bid) != Some(id) {
                 self.te_edit = self.find_text_event(id).map(|(_, te)| (id, te));
             }
+            // A note's cents annotation shows a cents control (its text is
+            // derived) instead of a free-text field; everything else is shared.
+            let cents_owner: Option<(NoteId, i16)> = match self.find_text_event(id) {
+                Some((TeOwner::Note { note, .. }, _)) => {
+                    let c = self
+                        .locate_note(note)
+                        .and_then(|(_, _, _, n)| n.pitches.iter().find_map(|p| p.cents))
+                        .unwrap_or(0);
+                    Some((note, c))
+                }
+                _ => None,
+            };
+
             // Take the buffer out to edit locally (avoids a borrow clash with the
             // commit calls, which need &mut self).
             let Some((_, mut edit)) = self.te_edit.take() else {
@@ -2707,11 +2752,26 @@ impl App {
 
             let mut commit = false;
             let mut delete = false;
+            // Some(new opt cents) once a cents edit is committed this frame.
+            let mut cents_change: Option<Option<i16>> = None;
 
-            ui.text("Text");
-            ui.input_text_multiline("##te_text", &mut edit.text, [0.0, 60.0]).build();
-            if ui.is_item_deactivated_after_edit() {
-                commit = true;
+            if let Some((_, cur_cents)) = cents_owner {
+                ui.text("Pitch offset (cents)");
+                let mut cv = cur_cents as i32;
+                ui.set_next_item_width(120.0);
+                ui.input_int("##te_cents", &mut cv).build();
+                if ui.is_item_deactivated_after_edit() {
+                    let cv = cv.clamp(-2400, 2400);
+                    cents_change = Some(if cv == 0 { None } else { Some(cv as i16) });
+                }
+                ui.same_line();
+                ui.text_disabled("(box text is derived; 0 removes it)");
+            } else {
+                ui.text("Text");
+                ui.input_text_multiline("##te_text", &mut edit.text, [0.0, 60.0]).build();
+                if ui.is_item_deactivated_after_edit() {
+                    commit = true;
+                }
             }
 
             ui.set_next_item_width(160.0);
@@ -2787,7 +2847,8 @@ impl App {
             }
 
             ui.separator();
-            if ui.button("Delete") {
+            // Cents boxes aren't deletable — clearing the offset (0) removes them.
+            if cents_owner.is_none() && ui.button("Delete") {
                 delete = true;
             }
 
@@ -2796,6 +2857,14 @@ impl App {
             self.te_edit = Some((id, edit.clone()));
             if commit {
                 self.commit_text_event_props(id, &edit);
+            }
+            if let (Some((note_id, _)), Some(newc)) = (cents_owner, cents_change) {
+                self.set_cents_on_note(note_id, newc);
+                if newc.is_none() {
+                    // The box is gone; drop the selection/edit buffer.
+                    self.selected_text_event = None;
+                    self.te_edit = None;
+                }
             }
             if delete {
                 self.delete_text_event(id);
