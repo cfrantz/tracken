@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use tracken_core::command::{
     sorted_index, AddClip, AddPlacement, InsertNote, RemoveClip, RemoveNote, RemovePlacement,
     SetBindingTrack, SetBindingTranspose, SetClipLength, SetNote,
-    SetPlacementStart, SetClef, SetKey, SetMeterMap, AddStaffEvent, RemoveStaffEvent, AddVoice,
+    SetPlacementStart, SetClef, SetKey, SetMeterMap, AddStaffEvent, RemoveStaffEvent, SetStaffEvent, AddVoice,
 };
 use tracken_core::layout::{layout_clip, measure_starts, Layout};
 use tracken_core::occupancy::{assign, VoiceAssignment};
@@ -110,6 +110,8 @@ enum Interaction {
     Idle,
     Marquee { start: [f32; 2], cur: [f32; 2] },
     DragNotes { start: [f32; 2], cur: [f32; 2] },
+    /// A text event's box being dragged; `orig_*` are its offsets at press.
+    DragText { id: TextEventId, start: [f32; 2], cur: [f32; 2], orig_dx: f32, orig_dy: f32 },
 }
 
 /// A placement segment being dragged in the arranger (horizontal = time, vertical
@@ -171,6 +173,9 @@ pub struct App {
     interaction: Interaction,
     press_note: Option<NoteId>,
     selected_text_event: Option<TextEventId>,
+    /// Panel edit buffer for the selected text event, kept across frames so
+    /// in-progress typing/slider drags aren't lost to a per-frame reload.
+    te_edit: Option<(TextEventId, TextEvent)>,
     right_click_pos: Option<[f32; 2]>,
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
@@ -245,6 +250,7 @@ impl App {
             interaction: Interaction::Idle,
             press_note: None,
             selected_text_event: None,
+            te_edit: None,
             right_click_pos: None,
             arr_selection: None,
             arr_drag: None,
@@ -419,6 +425,7 @@ impl App {
 
         self.tracks_panel(ui);
         self.instruments_panel(ui);
+        self.text_event_panel(ui);
     }
 
     /// Fullscreen pass-through dockspace all the app windows dock into. The
@@ -443,9 +450,10 @@ impl App {
                     | imgui::WindowFlags::NO_DOCKING,
             )
             .build(|| {
-                // "2" retired the pre-Clips-removal layout: the changed id
-                // rebuilds the default layout once for inis from older builds.
-                let ds = ui.new_id_str("TrackenDockSpace2");
+                // Bumping the id rebuilds the default layout once for inis from
+                // older builds: "2" retired the pre-Clips-removal layout, "3"
+                // adds the docked Text Event panel.
+                let ds = ui.new_id_str("TrackenDockSpace3");
                 if !Dock.dock_builder_has_node(ds) {
                     build_default_layout(ds, size);
                 }
@@ -1012,18 +1020,29 @@ impl App {
         let rel = [mp[0] - origin[0], mp[1] - origin[1]];
 
         if ui.is_item_activated() {
-            self.press_note = self.note_at(rel);
-            self.interaction = match self.press_note {
-                Some(nid) => {
-                    // grabbing an unselected note selects it (so the drag/preview acts on it)
-                    if !shift && !self.selection.contains(&nid) {
-                        self.selection = vec![nid];
-                        self.select_note_onset(nid);
+            // A press on a text-event box selects it and starts a box drag,
+            // taking priority over note/marquee (boxes are the foreground).
+            if let Some(hit_id) = self.text_event_at(ui, rel) {
+                self.selected_text_event = Some(hit_id);
+                self.selection.clear();
+                self.press_note = None;
+                let (odx, ody) = self.text_event_box_offset(hit_id).unwrap_or((0.0, 0.0));
+                self.interaction =
+                    Interaction::DragText { id: hit_id, start: rel, cur: rel, orig_dx: odx, orig_dy: ody };
+            } else {
+                self.press_note = self.note_at(rel);
+                self.interaction = match self.press_note {
+                    Some(nid) => {
+                        // grabbing an unselected note selects it (so the drag/preview acts on it)
+                        if !shift && !self.selection.contains(&nid) {
+                            self.selection = vec![nid];
+                            self.select_note_onset(nid);
+                        }
+                        Interaction::DragNotes { start: rel, cur: rel }
                     }
-                    Interaction::DragNotes { start: rel, cur: rel }
-                }
-                None => Interaction::Marquee { start: rel, cur: rel },
-            };
+                    None => Interaction::Marquee { start: rel, cur: rel },
+                };
+            }
         }
         if ui.is_item_clicked_with_button(imgui::MouseButton::Right) {
             if let Some(nid) = self.note_at(rel) {
@@ -1039,7 +1058,9 @@ impl App {
         }
         if ui.is_item_active() {
             match &mut self.interaction {
-                Interaction::Marquee { cur, .. } | Interaction::DragNotes { cur, .. } => *cur = rel,
+                Interaction::Marquee { cur, .. }
+                | Interaction::DragNotes { cur, .. }
+                | Interaction::DragText { cur, .. } => *cur = rel,
                 Interaction::Idle => {}
             }
         }
@@ -1049,18 +1070,22 @@ impl App {
                     if drag_moved(start, cur) {
                         self.marquee_select(start, cur, shift);
                     } else {
-                        if let Some(hit_id) = self.text_event_at(ui, rel) {
-                            self.selected_text_event = Some(hit_id);
+                        // empty-space click: clear selection and drop the cursor
+                        if !shift {
                             self.selection.clear();
-                        } else {
-                            if !shift {
-                                self.selection.clear();
-                            }
-                            self.set_cursor_from_x(rel[0]);
-                            self.seek_fragment_to_cursor();
-                            self.selected_text_event = None;
                         }
+                        self.set_cursor_from_x(rel[0]);
+                        self.seek_fragment_to_cursor();
+                        self.selected_text_event = None;
                     }
+                }
+                Interaction::DragText { id, start, cur, orig_dx, orig_dy } => {
+                    if drag_moved(start, cur) {
+                        let ndx = orig_dx + (cur[0] - start[0]) / self.space;
+                        let ndy = orig_dy + (cur[1] - start[1]) / self.space;
+                        self.commit_text_event_offset(id, ndx, ndy);
+                    }
+                    // no move = a plain click; selection was set on press
                 }
                 Interaction::DragNotes { start, cur } => {
                     if drag_moved(start, cur) {
@@ -1113,6 +1138,9 @@ impl App {
                         }
                     }
                 }
+                // The dragged box is previewed by draw_text_events reading the
+                // live DragText offset.
+                Interaction::DragText { .. } => {}
                 Interaction::Idle => {}
             }
         }
@@ -2199,6 +2227,7 @@ impl App {
             font_size: 13.0,
             bg: Color { r: 0.12, g: 0.12, b: 0.16, a: 0.85 },
             outline: Color { r: 0.7, g: 0.7, b: 0.78, a: 1.0 },
+            text_color: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             outline_thickness: 1.0,
             leader: true,
         };
@@ -2244,10 +2273,11 @@ impl App {
             let oy = ps.y_offset * space;
             for ev in &part.staff.events {
                 if let StaffEventKind::Text(te) = &ev.kind {
+                    let (edx, edy) = self.effective_box_offset(te);
                     let anchor_x = self.layout.spacing.x(ev.onset) * space;
 
-                    let box_left = anchor_x + te.box_dx * space;
-                    let box_top = oy + te.box_dy * space;
+                    let box_left = anchor_x + edx * space;
+                    let box_top = oy + edy * space;
 
                     ui.set_window_font_scale(te.font_size / 13.0);
                     let mut text_size = ui.calc_text_size(&te.text);
@@ -2280,12 +2310,20 @@ impl App {
             let oy = origin[1] + ps.y_offset * space;
             for ev in &part.staff.events {
                 if let StaffEventKind::Text(te) = &ev.kind {
+                    // While this event is selected and being edited in the panel,
+                    // display the live edit buffer so text/colors/size update as
+                    // you type (the model only changes on commit).
+                    let disp = match &self.te_edit {
+                        Some((eid, edit)) if *eid == te.id => edit,
+                        _ => te,
+                    };
+                    let (edx, edy) = self.effective_box_offset(te);
                     let anchor = [origin[0] + self.layout.spacing.x(ev.onset) * space, oy];
-                    let box_left = anchor[0] + te.box_dx * space;
-                    let box_top = anchor[1] + te.box_dy * space;
+                    let box_left = anchor[0] + edx * space;
+                    let box_top = anchor[1] + edy * space;
 
-                    ui.set_window_font_scale(te.font_size / 13.0);
-                    let mut text_size = ui.calc_text_size(&te.text);
+                    ui.set_window_font_scale(disp.font_size / 13.0);
+                    let mut text_size = ui.calc_text_size(&disp.text);
                     if text_size[0] < 4.0 { text_size[0] = 4.0; }
                     if text_size[1] < 4.0 { text_size[1] = 4.0; }
 
@@ -2294,10 +2332,11 @@ impl App {
                     let box_right = box_left + box_w;
                     let box_bottom = box_top + box_h;
 
-                    let bg_color = [te.bg.r, te.bg.g, te.bg.b, te.bg.a];
-                    let outline_color = [te.outline.r, te.outline.g, te.outline.b, te.outline.a];
+                    let bg_color = [disp.bg.r, disp.bg.g, disp.bg.b, disp.bg.a];
+                    let outline_color = [disp.outline.r, disp.outline.g, disp.outline.b, disp.outline.a];
+                    let text_color = [disp.text_color.r, disp.text_color.g, disp.text_color.b, disp.text_color.a];
 
-                    if te.leader {
+                    if disp.leader {
                         let pt = if anchor[0] < box_left {
                             [box_left, box_top + box_h * 0.5]
                         } else if anchor[0] > box_right {
@@ -2307,14 +2346,14 @@ impl App {
                         } else {
                             [box_left + box_w * 0.5, box_bottom]
                         };
-                        dl.add_line(pt, anchor, outline_color).thickness(te.outline_thickness).build();
+                        dl.add_line(pt, anchor, outline_color).thickness(disp.outline_thickness).build();
                     }
 
                     dl.add_rect([box_left, box_top], [box_right, box_bottom], bg_color).filled(true).build();
-                    dl.add_rect([box_left, box_top], [box_right, box_bottom], outline_color).thickness(te.outline_thickness).build();
+                    dl.add_rect([box_left, box_top], [box_right, box_bottom], outline_color).thickness(disp.outline_thickness).build();
 
                     let text_pos = [box_left + 4.0, box_top + 4.0];
-                    dl.add_text(text_pos, outline_color, &te.text);
+                    dl.add_text(text_pos, text_color, &disp.text);
 
                     ui.set_window_font_scale(1.0);
 
@@ -2329,6 +2368,169 @@ impl App {
             }
         }
         ui.set_window_font_scale(1.0);
+    }
+
+    /// Box offset for `te`, using the live drag delta when it is being dragged.
+    fn effective_box_offset(&self, te: &TextEvent) -> (f32, f32) {
+        if let Interaction::DragText { id, start, cur, orig_dx, orig_dy } = self.interaction {
+            if id == te.id {
+                return (orig_dx + (cur[0] - start[0]) / self.space, orig_dy + (cur[1] - start[1]) / self.space);
+            }
+        }
+        (te.box_dx, te.box_dy)
+    }
+
+    /// The committed box offset of the text event with `id` (model, not drag).
+    fn text_event_box_offset(&self, id: TextEventId) -> Option<(f32, f32)> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        for part in clip.parts.values() {
+            for ev in &part.staff.events {
+                if let StaffEventKind::Text(te) = &ev.kind {
+                    if te.id == id {
+                        return Some((te.box_dx, te.box_dy));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Locate the text event with `id`: (clip, part, event index, event clone).
+    fn find_text_event(&self, id: TextEventId) -> Option<(ClipId, PartId, usize, StaffEvent)> {
+        let clip_id = self.clip;
+        let clip = self.comp.clips.get(&clip_id)?;
+        for (part_id, part) in &clip.parts {
+            for (at, ev) in part.staff.events.iter().enumerate() {
+                if let StaffEventKind::Text(te) = &ev.kind {
+                    if te.id == id {
+                        return Some((clip_id, *part_id, at, ev.clone()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Commit a dragged box offset (one undo entry per drag).
+    fn commit_text_event_offset(&mut self, id: TextEventId, dx: f32, dy: f32) {
+        let Some((clip, part, at, mut ev)) = self.find_text_event(id) else { return };
+        if let StaffEventKind::Text(ref mut te) = ev.kind {
+            te.box_dx = dx;
+            te.box_dy = dy;
+        }
+        self.history.begin("Move text event");
+        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Commit the panel-edited properties (text/font/colors/thickness/leader),
+    /// keeping the model's current box offset (owned by the drag, not the panel).
+    fn commit_text_event_props(&mut self, id: TextEventId, edit: &TextEvent) {
+        let Some((clip, part, at, mut ev)) = self.find_text_event(id) else { return };
+        if let StaffEventKind::Text(ref mut te) = ev.kind {
+            te.text = edit.text.clone();
+            te.font_size = edit.font_size;
+            te.bg = edit.bg;
+            te.outline = edit.outline;
+            te.text_color = edit.text_color;
+            te.outline_thickness = edit.outline_thickness;
+            te.leader = edit.leader;
+        }
+        self.history.begin("Edit text event");
+        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
+        self.history.commit();
+        self.recompute();
+    }
+
+    fn text_event_panel(&mut self, ui: &imgui::Ui) {
+        ui.window("Text Event").build(|| {
+            let Some(id) = self.selected_text_event else {
+                self.te_edit = None;
+                ui.text_disabled("Select a text event to edit its properties.");
+                return;
+            };
+            // (Re)load the edit buffer when the selection changes, so in-progress
+            // edits within one selection survive per-frame rebuilds.
+            if self.te_edit.as_ref().map(|(bid, _)| *bid) != Some(id) {
+                self.te_edit = self.find_text_event(id).and_then(|(_, _, _, ev)| match ev.kind {
+                    StaffEventKind::Text(te) => Some((id, te)),
+                    _ => None,
+                });
+            }
+            // Take the buffer out to edit locally (avoids a borrow clash with the
+            // commit calls, which need &mut self).
+            let Some((_, mut edit)) = self.te_edit.take() else {
+                ui.text_disabled("Select a text event to edit its properties.");
+                return;
+            };
+
+            let mut commit = false;
+            let mut delete = false;
+
+            ui.text("Text");
+            ui.input_text_multiline("##te_text", &mut edit.text, [0.0, 60.0]).build();
+            if ui.is_item_deactivated_after_edit() {
+                commit = true;
+            }
+
+            ui.set_next_item_width(160.0);
+            ui.slider("Font size", 6.0, 72.0, &mut edit.font_size);
+            if ui.is_item_deactivated_after_edit() {
+                commit = true;
+            }
+
+            let mut bg = [edit.bg.r, edit.bg.g, edit.bg.b, edit.bg.a];
+            if ui.color_edit4("Background", &mut bg) {
+                edit.bg = Color { r: bg[0], g: bg[1], b: bg[2], a: bg[3] };
+            }
+            if ui.is_item_deactivated_after_edit() {
+                commit = true;
+            }
+
+            let mut oc = [edit.outline.r, edit.outline.g, edit.outline.b, edit.outline.a];
+            if ui.color_edit4("Outline", &mut oc) {
+                edit.outline = Color { r: oc[0], g: oc[1], b: oc[2], a: oc[3] };
+            }
+            if ui.is_item_deactivated_after_edit() {
+                commit = true;
+            }
+
+            let mut tc = [edit.text_color.r, edit.text_color.g, edit.text_color.b, edit.text_color.a];
+            if ui.color_edit4("Text color", &mut tc) {
+                edit.text_color = Color { r: tc[0], g: tc[1], b: tc[2], a: tc[3] };
+            }
+            if ui.is_item_deactivated_after_edit() {
+                commit = true;
+            }
+
+            ui.set_next_item_width(160.0);
+            ui.slider("Outline width", 0.5, 8.0, &mut edit.outline_thickness);
+            if ui.is_item_deactivated_after_edit() {
+                commit = true;
+            }
+
+            if ui.checkbox("Leader line", &mut edit.leader) {
+                commit = true;
+            }
+
+            ui.separator();
+            if ui.button("Delete") {
+                delete = true;
+            }
+
+            // Put the buffer back, then run any commit/delete (borrow of te_edit
+            // is released before these &mut self calls).
+            self.te_edit = Some((id, edit.clone()));
+            if commit {
+                self.commit_text_event_props(id, &edit);
+            }
+            if delete {
+                self.delete_text_event(id);
+                self.selected_text_event = None;
+                self.te_edit = None;
+            }
+        });
     }
 
     /// Toggle tie-to-next on the target notes.
@@ -2796,6 +2998,7 @@ fn build_default_layout(ds: imgui::Id, size: [f32; 2]) {
     Dock.dock_builder_dock_window("Arranger", bottom);
     Dock.dock_builder_dock_window("Tracks", right);
     Dock.dock_builder_dock_window("Instruments", right);
+    Dock.dock_builder_dock_window("Text Event", right);
     Dock.dock_builder_finish(ds);
 }
 

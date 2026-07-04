@@ -110,8 +110,15 @@ pub struct TextEvent {
     pub font_size: f32,
     pub bg: Color,
     pub outline: Color,
+    /// Text fill color; defaults to white (kept separate from the outline).
+    #[serde(default = "default_text_color")]
+    pub text_color: Color,
     pub outline_thickness: f32,
     pub leader: bool,
+}
+
+fn default_text_color() -> Color {
+    Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

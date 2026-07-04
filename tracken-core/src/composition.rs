@@ -154,6 +154,7 @@ mod tests {
             font_size: 13.0,
             bg: Color::rgb(0.12, 0.12, 0.16),
             outline: Color::rgb(0.7, 0.7, 0.78),
+            text_color: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
             outline_thickness: 1.0,
             leader: true,
         };
