@@ -112,6 +112,8 @@ enum Interaction {
     DragNotes { start: [f32; 2], cur: [f32; 2] },
     /// A text event's box being dragged; `orig_*` are its offsets at press.
     DragText { id: TextEventId, start: [f32; 2], cur: [f32; 2], orig_dx: f32, orig_dy: f32 },
+    /// A leader vertex being dragged; `orig` is its offset at press.
+    DragLeaderPoint { id: TextEventId, index: usize, start: [f32; 2], cur: [f32; 2], orig: [f32; 2] },
 }
 
 /// A placement segment being dragged in the arranger (horizontal = time, vertical
@@ -1020,9 +1022,11 @@ impl App {
         let rel = [mp[0] - origin[0], mp[1] - origin[1]];
 
         if ui.is_item_activated() {
-            // A press on a text-event box selects it and starts a box drag,
-            // taking priority over note/marquee (boxes are the foreground).
-            if let Some(hit_id) = self.text_event_at(ui, rel) {
+            // A press on the selected event's leader handle (drag) or a
+            // double-click on a vertex/segment (remove/add) takes top priority.
+            if self.try_leader_press(ui, rel) {
+                // consumed
+            } else if let Some(hit_id) = self.text_event_at(ui, rel) {
                 self.selected_text_event = Some(hit_id);
                 self.selection.clear();
                 self.press_note = None;
@@ -1060,7 +1064,8 @@ impl App {
             match &mut self.interaction {
                 Interaction::Marquee { cur, .. }
                 | Interaction::DragNotes { cur, .. }
-                | Interaction::DragText { cur, .. } => *cur = rel,
+                | Interaction::DragText { cur, .. }
+                | Interaction::DragLeaderPoint { cur, .. } => *cur = rel,
                 Interaction::Idle => {}
             }
         }
@@ -1086,6 +1091,17 @@ impl App {
                         self.commit_text_event_offset(id, ndx, ndy);
                     }
                     // no move = a plain click; selection was set on press
+                }
+                Interaction::DragLeaderPoint { id, index, start, cur, orig } => {
+                    if drag_moved(start, cur) {
+                        let ndx = orig[0] + (cur[0] - start[0]) / self.space;
+                        let ndy = orig[1] + (cur[1] - start[1]) / self.space;
+                        let mut pts = self.leader_points_of(id);
+                        if index < pts.len() {
+                            pts[index] = [ndx, ndy];
+                            self.commit_leader_points(id, pts);
+                        }
+                    }
                 }
                 Interaction::DragNotes { start, cur } => {
                     if drag_moved(start, cur) {
@@ -1138,9 +1154,9 @@ impl App {
                         }
                     }
                 }
-                // The dragged box is previewed by draw_text_events reading the
-                // live DragText offset.
-                Interaction::DragText { .. } => {}
+                // The dragged box / leader vertex are previewed by
+                // draw_text_events reading the live drag offsets.
+                Interaction::DragText { .. } | Interaction::DragLeaderPoint { .. } => {}
                 Interaction::Idle => {}
             }
         }
@@ -2419,10 +2435,167 @@ impl App {
         (te.box_dx, te.box_dy)
     }
 
-    /// Effective offset for leader vertex `index` of event `id`. (Commit 2 makes
-    /// this apply the live drag delta when the vertex is being dragged.)
-    fn effective_leader_point(&self, _id: TextEventId, _index: usize, p: [f32; 2]) -> (f32, f32) {
+    /// Effective offset for leader vertex `index` of event `id`, applying the
+    /// live drag delta when that vertex is being dragged.
+    fn effective_leader_point(&self, id: TextEventId, index: usize, p: [f32; 2]) -> (f32, f32) {
+        if let Interaction::DragLeaderPoint { id: did, index: didx, start, cur, orig } = self.interaction {
+            if did == id && didx == index {
+                return (orig[0] + (cur[0] - start[0]) / self.space, orig[1] + (cur[1] - start[1]) / self.space);
+            }
+        }
         (p[0], p[1])
+    }
+
+    /// The current leader vertices of event `id` (empty ⇒ the implicit tip).
+    fn leader_points_of(&self, id: TextEventId) -> Vec<[f32; 2]> {
+        if let Some((_, _, _, ev)) = self.find_text_event(id) {
+            if let StaffEventKind::Text(te) = ev.kind {
+                return if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points };
+            }
+        }
+        vec![[0.0, 0.0]]
+    }
+
+    /// Leader vertex (index) whose handle contains `rel` (origin-relative px), for
+    /// the given selected event only.
+    fn leader_vertex_at(&self, id: TextEventId, rel: [f32; 2]) -> Option<usize> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        let space = self.space;
+        for (i, part) in clip.parts.values().enumerate() {
+            let ps = self.layout.staves.get(i)?;
+            let oy = ps.y_offset * space;
+            for ev in &part.staff.events {
+                if let StaffEventKind::Text(te) = &ev.kind {
+                    if te.id != id {
+                        continue;
+                    }
+                    let ax = self.layout.spacing.x(ev.onset) * space;
+                    let pts = if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points.clone() };
+                    for (idx, p) in pts.iter().enumerate() {
+                        let (px, py) = self.effective_leader_point(id, idx, *p);
+                        let vx = ax + px * space;
+                        let vy = oy + py * space;
+                        if (rel[0] - vx).abs() <= 5.0 && (rel[1] - vy).abs() <= 5.0 {
+                            return Some(idx);
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Leader segment near `rel`: the insert index (vertex index the new joint
+    /// takes) and its offset from the anchor. For the given selected event only.
+    fn leader_segment_at(&self, ui: &imgui::Ui, id: TextEventId, rel: [f32; 2]) -> Option<(usize, [f32; 2])> {
+        let clip = self.comp.clips.get(&self.clip)?;
+        let space = self.space;
+        for (i, part) in clip.parts.values().enumerate() {
+            let ps = self.layout.staves.get(i)?;
+            let oy = ps.y_offset * space;
+            for ev in &part.staff.events {
+                if let StaffEventKind::Text(te) = &ev.kind {
+                    if te.id != id || !te.leader {
+                        continue;
+                    }
+                    let ax = self.layout.spacing.x(ev.onset) * space;
+                    let pts = if te.leader_points.is_empty() { vec![[0.0, 0.0]] } else { te.leader_points.clone() };
+                    // vertex rel positions
+                    let verts: Vec<[f32; 2]> = pts
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, p)| {
+                            let (px, py) = self.effective_leader_point(id, idx, *p);
+                            [ax + px * space, oy + py * space]
+                        })
+                        .collect();
+                    // box attach (nearest edge toward the first vertex)
+                    let (bl, bt, bw, bh) = self.text_box_rect_rel(ui, te, ev.onset, oy);
+                    let (br, bb) = (bl + bw, bt + bh);
+                    let first = verts[0];
+                    let attach = if first[0] < bl {
+                        [bl, bt + bh * 0.5]
+                    } else if first[0] > br {
+                        [br, bt + bh * 0.5]
+                    } else if first[1] < bt {
+                        [bl + bw * 0.5, bt]
+                    } else {
+                        [bl + bw * 0.5, bb]
+                    };
+                    // segments: attach→v0 (insert idx 0), v_k→v_{k+1} (insert idx k+1)
+                    let mut prev = attach;
+                    for (k, v) in verts.iter().enumerate() {
+                        if point_seg_dist(rel, prev, *v) <= 5.0 {
+                            let off = [rel[0] / space - self.layout.spacing.x(ev.onset), rel[1] / space - ps.y_offset];
+                            return Some((k, off));
+                        }
+                        prev = *v;
+                    }
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Box rect (origin-relative px) for a text event: (left, top, w, h).
+    fn text_box_rect_rel(&self, ui: &imgui::Ui, te: &TextEvent, onset: MusicalTime, oy_rel: f32) -> (f32, f32, f32, f32) {
+        let space = self.space;
+        let (edx, edy) = self.effective_box_offset(te);
+        let box_left = self.layout.spacing.x(onset) * space + edx * space;
+        let box_top = oy_rel + edy * space;
+        ui.set_window_font_scale(te.font_size / 13.0);
+        let mut ts = ui.calc_text_size(&te.text);
+        ui.set_window_font_scale(1.0);
+        if ts[0] < 4.0 { ts[0] = 4.0; }
+        if ts[1] < 4.0 { ts[1] = 4.0; }
+        (box_left, box_top, ts[0] + 8.0, ts[1] + 8.0)
+    }
+
+    /// Write new leader vertices for event `id` (one undo entry).
+    fn commit_leader_points(&mut self, id: TextEventId, points: Vec<[f32; 2]>) {
+        let Some((clip, part, at, mut ev)) = self.find_text_event(id) else { return };
+        if let StaffEventKind::Text(ref mut te) = ev.kind {
+            te.leader_points = points;
+        }
+        self.history.begin("Edit leader");
+        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip, part, at, value: ev }));
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Try to start/handle a leader op at a press: vertex → drag (or double-click
+    /// remove); segment double-click → insert a joint. Returns true if consumed.
+    fn try_leader_press(&mut self, ui: &imgui::Ui, rel: [f32; 2]) -> bool {
+        let Some(id) = self.selected_text_event else { return false };
+        let dbl = ui.is_mouse_double_clicked(imgui::MouseButton::Left);
+        if let Some(vi) = self.leader_vertex_at(id, rel) {
+            if dbl {
+                let mut pts = self.leader_points_of(id);
+                if pts.len() > 1 {
+                    pts.remove(vi);
+                    self.commit_leader_points(id, pts);
+                }
+            } else {
+                let pts = self.leader_points_of(id);
+                let orig = pts.get(vi).copied().unwrap_or([0.0, 0.0]);
+                self.interaction = Interaction::DragLeaderPoint { id, index: vi, start: rel, cur: rel, orig };
+            }
+            return true;
+        }
+        if let Some((ii, off)) = self.leader_segment_at(ui, id, rel) {
+            // Double-click inserts a joint; a single click on the leader is
+            // consumed too, so the first click of a double-click doesn't fall
+            // through to the marquee and deselect the event.
+            if dbl {
+                let mut pts = self.leader_points_of(id);
+                pts.insert(ii, off);
+                self.commit_leader_points(id, pts);
+            }
+            return true;
+        }
+        false
     }
 
     /// The committed box offset of the text event with `id` (model, not drag).
@@ -3133,6 +3306,15 @@ fn selected_button(ui: &imgui::Ui, label: impl AsRef<str>, selected: bool) -> bo
 /// True if a drag moved beyond a small click threshold.
 fn drag_moved(start: [f32; 2], cur: [f32; 2]) -> bool {
     (start[0] - cur[0]).abs() > 3.0 || (start[1] - cur[1]).abs() > 3.0
+}
+
+/// Distance from point `p` to the segment `a`–`b`.
+fn point_seg_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 <= 1e-6 { 0.0 } else { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) };
+    let (cx, cy) = (a[0] + t * dx, a[1] + t * dy);
+    ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()
 }
 
 /// Diatonic transpose by staff steps (keeps the accidental), so a dragged note
