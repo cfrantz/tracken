@@ -1445,10 +1445,13 @@ impl App {
         ui.popup(popup_id, || {
             ui.text("Pitch offset (cents):");
             ui.set_next_item_width(120.0);
-            // Enter commits; deactivate-after-edit would also fire when the
-            // +/- step buttons take focus and close the popup mid-edit.
-            let mut commit =
+            // Enter or Set commits. ENTER_RETURNS_TRUE only gates the text
+            // field — the +/- step buttons still report value-changed — so
+            // require the actual Enter keypress too.
+            let changed =
                 ui.input_int("##cents", &mut self.cents_buf).enter_returns_true(true).build();
+            let mut commit = changed
+                && (ui.is_key_pressed(Key::Enter) || ui.is_key_pressed(Key::KeypadEnter));
             ui.same_line();
             if ui.button("Set") {
                 commit = true;
