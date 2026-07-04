@@ -888,10 +888,11 @@ impl App {
     }
 
     /// Vertical headroom above the first staff (px): room for above-staff
-    /// text (cents labels sit at -3 staff spaces) plus a margin. The gutter
-    /// rows in editor.rs align to staves through this same value.
+    /// text (cents labels sit at -3 staff spaces) and tuplet numerals over
+    /// high notes (baseline ~-1.25 plus glyph ascent) plus a margin. The
+    /// gutter rows in editor.rs align to staves through this same value.
     pub(super) fn canvas_pad_y(&self) -> f32 {
-        4.0 * self.space
+        6.0 * self.space
     }
 
     fn canvas(&mut self, ui: &imgui::Ui) {
