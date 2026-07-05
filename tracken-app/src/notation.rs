@@ -24,12 +24,30 @@ const MEASURE_NUM_RGBA: [f32; 4] = [0.62, 0.62, 0.70, 0.9];
 pub struct VoicePalette(pub Vec<[f32; 4]>);
 
 impl VoicePalette {
+    /// Tableau "Hue Circle" (19 colors), reordered so low voice indices land on
+    /// maximally-distinct hues (blue, orange, green, red, purple, teal, ...); the
+    /// remaining entries fill in the rest of the wheel. Cycled with `% len`.
     pub fn default_palette() -> Self {
         VoicePalette(vec![
-            [0.40, 0.60, 1.00, 1.0], // voice 0 - blue
-            [1.00, 0.62, 0.20, 1.0], // voice 1 - orange
-            [0.40, 0.82, 0.45, 1.0], // voice 2 - green
-            [0.90, 0.50, 0.90, 1.0], // voice 3 - magenta
+            [0.310, 0.486, 0.729, 1.0], // #4f7cba blue
+            [0.973, 0.573, 0.090, 1.0], // #f89217 orange
+            [0.200, 0.651, 0.361, 1.0], // #33a65c green
+            [0.878, 0.204, 0.149, 1.0], // #e03426 red
+            [0.635, 0.427, 0.761, 1.0], // #a26dc2 purple
+            [0.173, 0.710, 0.753, 1.0], // #2cb5c0 teal
+            [0.835, 0.733, 0.129, 1.0], // #d5bb21 yellow
+            [0.988, 0.443, 0.620, 1.0], // #fc719e pink
+            [0.341, 0.639, 0.216, 1.0], // #57a337 leaf green
+            [0.941, 0.404, 0.098, 1.0], // #f06719 red-orange
+            [0.471, 0.451, 0.753, 1.0], // #7873c0 blue-violet
+            [0.188, 0.737, 0.678, 1.0], // #30bcad teal-green
+            [0.973, 0.714, 0.125, 1.0], // #f8b620 gold
+            [0.922, 0.451, 0.702, 1.0], // #eb73b3 rose
+            [0.635, 0.714, 0.153, 1.0], // #a2b627 chartreuse
+            [0.965, 0.286, 0.443, 1.0], // #f64971 crimson
+            [0.808, 0.412, 0.745, 1.0], // #ce69be orchid
+            [0.129, 0.690, 0.529, 1.0], // #21b087 emerald
+            [0.106, 0.639, 0.776, 1.0], // #1ba3c6 cyan
         ])
     }
 

@@ -274,6 +274,9 @@ pub struct App {
     /// Whether the Arranger window was focused last frame (Delete-key routing).
     arr_focused: bool,
     sel_track: Option<TrackId>,
+    /// In-progress VPG member color while its picker popup is open: `(track,
+    /// member index, rgb)`. Kept across frames so a live drag doesn't snap back.
+    color_edit: Option<(TrackId, usize, [f32; 3])>,
     sel_inst: Option<InstrumentId>,
     rename_buf: String,
     path: Option<PathBuf>,
@@ -349,6 +352,7 @@ impl App {
             arr_drag: None,
             arr_focused: false,
             sel_track: None, // load_comp/rebuild below default these
+            color_edit: None,
             sel_inst: None,
             rename_buf,
             path: None,

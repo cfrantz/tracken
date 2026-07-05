@@ -201,18 +201,48 @@ impl App {
             TrackBacking::Vpg(vpg) => {
                 ui.text_disabled("members (voice = color = channel):");
                 for (i, m) in vpg.members.iter().enumerate() {
-                    let mut col = [m.color.r, m.color.g, m.color.b];
-                    if ui
-                        .color_edit3_config(format!("##col{i}"), &mut col)
-                        .inputs(false)
-                        .picker(false)
-                        .build()
-                    {
-                        let mut t = track.clone();
-                        if let TrackBacking::Vpg(v) = &mut t.backing {
-                            v.members[i].color = Color::rgb(col[0], col[1], col[2]);
+                    // color swatch → click opens a picker popup (HSV + preset row)
+                    let stored = [m.color.r, m.color.g, m.color.b];
+                    if ui.color_button(format!("##col{i}"), [stored[0], stored[1], stored[2], 1.0]) {
+                        ui.open_popup(format!("colorpop{i}"));
+                    }
+                    if let Some(_pop) = ui.begin_popup(format!("colorpop{i}")) {
+                        // resume any in-progress drag; else start from the stored color
+                        let mut col = match self.color_edit {
+                            Some((t, mi, buf)) if t == tid && mi == i => buf,
+                            _ => stored,
+                        };
+                        // free-form HSV/RGB picker; buffer while dragging, commit on release
+                        ui.color_picker3_config(format!("##pick{i}"), &mut col).build();
+                        if ui.is_item_active() {
+                            self.color_edit = Some((tid, i, col));
+                        } else if ui.is_item_deactivated_after_edit() {
+                            let mut t = track.clone();
+                            if let TrackBacking::Vpg(v) = &mut t.backing {
+                                v.members[i].color = Color::rgb(col[0], col[1], col[2]);
+                            }
+                            self.exec_set_track(tid, t);
+                            self.color_edit = None;
                         }
-                        self.exec_set_track(tid, t);
+                        ui.separator();
+                        // preset swatches (the default Hue Circle palette)
+                        for (pi, c) in VoicePalette::default_palette().0.iter().enumerate() {
+                            if pi % 10 != 0 {
+                                ui.same_line();
+                            }
+                            if ui.color_button(format!("##pal{i}_{pi}"), *c) {
+                                let mut t = track.clone();
+                                if let TrackBacking::Vpg(v) = &mut t.backing {
+                                    v.members[i].color = Color::rgb(c[0], c[1], c[2]);
+                                }
+                                self.exec_set_track(tid, t);
+                                self.color_edit = None;
+                                ui.close_current_popup();
+                            }
+                        }
+                    } else if matches!(self.color_edit, Some((t, mi, _)) if t == tid && mi == i) {
+                        // popup closed without committing; drop the stale buffer
+                        self.color_edit = None;
                     }
                     ui.same_line();
                     let mut label = m.label.clone();
