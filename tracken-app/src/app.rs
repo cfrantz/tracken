@@ -125,6 +125,8 @@ enum TeOwner {
     Note { part: PartId, voice: VoiceId, note: NoteId },
     /// A program-change staff event's embedded label (event index `at`).
     ProgramChange { part: PartId, at: usize },
+    /// A control-change (RawMidi) staff event's embedded label (event index `at`).
+    RawMidi { part: PartId, at: usize },
 }
 
 impl TeOwner {
@@ -134,7 +136,9 @@ impl TeOwner {
     /// the note's.
     fn staff_location(&self) -> Option<(PartId, usize)> {
         match *self {
-            TeOwner::Staff { part, at } | TeOwner::ProgramChange { part, at } => Some((part, at)),
+            TeOwner::Staff { part, at }
+            | TeOwner::ProgramChange { part, at }
+            | TeOwner::RawMidi { part, at } => Some((part, at)),
             TeOwner::Note { .. } => None,
         }
     }
@@ -147,7 +151,38 @@ fn staff_event_label_mut(kind: &mut StaffEventKind) -> Option<&mut TextEvent> {
     match kind {
         StaffEventKind::Text(te) => Some(te),
         StaffEventKind::ProgramChange { label, .. } => Some(label),
+        StaffEventKind::RawMidi { label, .. } => Some(label),
         _ => None,
+    }
+}
+
+/// Common MIDI continuous controllers offered in the CC picker, in the order
+/// they appear in the combo. The first entry (Reverb) is the creation default.
+const CC_NAMES: &[(u8, &str)] = &[
+    (91, "Reverb"),
+    (93, "Chorus"),
+    (7, "Volume"),
+    (11, "Expression"),
+    (10, "Pan"),
+    (1, "Modulation"),
+    (64, "Sustain"),
+    (74, "Cutoff"),
+    (71, "Resonance"),
+    (94, "Detune"),
+    (95, "Phaser"),
+];
+
+/// Friendly name for a controller number, if it is a commonly-named one.
+fn cc_name(controller: u8) -> Option<&'static str> {
+    CC_NAMES.iter().find(|(n, _)| *n == controller).map(|(_, name)| *name)
+}
+
+/// Derived box text for a control-change annotation, e.g. `"Reverb: 64"` or
+/// `"CC74: 30"` for an unnamed controller.
+fn cc_label(controller: u8, value: u8) -> String {
+    match cc_name(controller) {
+        Some(name) => format!("{name}: {value}"),
+        None => format!("CC{controller}: {value}"),
     }
 }
 
@@ -1285,6 +1320,11 @@ impl App {
                     self.add_program_change_at(pos);
                 }
             }
+            if ui.menu_item("Add CC / effect") {
+                if let Some(pos) = self.right_click_pos {
+                    self.add_cc_at(pos);
+                }
+            }
         });
         self.cents_popup(ui, "cents_note");
     }
@@ -2392,6 +2432,28 @@ impl App {
         self.recompute();
     }
 
+    fn add_cc_at(&mut self, pos: [f32; 2]) {
+        let clip_id = self.clip;
+        let Some((part, onset)) = self.canvas_target_at(pos) else { return; };
+
+        let id = self.comp.ids.fresh();
+        let kind = StaffEventKind::RawMidi {
+            target_voice: None,
+            // Default to Reverb at a middling value; edited in the inspector.
+            msg: MidiMessage::ControlChange { controller: 91, value: 64 },
+            label: TextEvent::default_cc_label(id),
+        };
+
+        self.history.begin("Add CC / effect");
+        let at = self.comp.clips[&clip_id].parts[&part].staff.events.iter()
+            .take_while(|x| x.onset <= onset)
+            .count();
+        self.history.execute(&mut self.comp, Box::new(AddStaffEvent { clip: clip_id, part, at, value: StaffEvent { onset, kind } }));
+        self.history.commit();
+        self.selected_text_event = Some(id);
+        self.recompute();
+    }
+
     /// Delete a selected text event. Free staff text events and program changes
     /// are deletable staff events; a note's cents annotation is not — clearing
     /// the note's cents (set to 0) removes that box instead.
@@ -2399,6 +2461,7 @@ impl App {
         let (part, at) = match self.find_text_event(te_id) {
             Some((TeOwner::Staff { part, at }, _)) => (part, at),
             Some((TeOwner::ProgramChange { part, at }, _)) => (part, at),
+            Some((TeOwner::RawMidi { part, at }, _)) => (part, at),
             _ => return,
         };
         self.history.begin("Delete staff event");
@@ -2749,6 +2812,23 @@ impl App {
                     });
                 }
             }
+            for (at, ev) in part.staff.events.iter().enumerate() {
+                if let StaffEventKind::RawMidi {
+                    msg: MidiMessage::ControlChange { controller, value },
+                    label,
+                    ..
+                } = &ev.kind
+                {
+                    out.push(TeInstance {
+                        te: label.clone(),
+                        display: cc_label(*controller, *value),
+                        derived_text: true,
+                        onset: ev.onset,
+                        staff_index: i,
+                        owner: TeOwner::RawMidi { part: *part_id, at },
+                    });
+                }
+            }
             for (voice_id, voice) in &part.staff.voices {
                 for el in &voice.elements {
                     let Element::Note(n) = el else { continue };
@@ -2917,6 +2997,25 @@ impl App {
                         let value = StaffEvent {
                             onset: ev.onset,
                             kind: StaffEventKind::ProgramChange { target_voice, bank, program, label: te },
+                        };
+                        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip: self.clip, part, at, value }));
+                    }
+                }
+            }
+            TeOwner::RawMidi { part, at } => {
+                // Rebuild the event with the mutated label, keeping its data.
+                if let Some(ev) = self
+                    .comp
+                    .clips
+                    .get(&self.clip)
+                    .and_then(|c| c.parts.get(&part))
+                    .and_then(|p| p.staff.events.get(at))
+                    .cloned()
+                {
+                    if let StaffEventKind::RawMidi { target_voice, msg, .. } = ev.kind {
+                        let value = StaffEvent {
+                            onset: ev.onset,
+                            kind: StaffEventKind::RawMidi { target_voice, msg, label: te },
                         };
                         self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip: self.clip, part, at, value }));
                     }
