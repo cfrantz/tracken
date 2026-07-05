@@ -10,6 +10,7 @@ pub mod clip;
 pub mod command;
 pub mod compile;
 pub mod composition;
+pub mod drums;
 pub mod ids;
 pub mod instrument;
 pub mod layout;

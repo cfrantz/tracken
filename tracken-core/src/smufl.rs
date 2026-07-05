@@ -19,6 +19,11 @@ pub enum Glyph {
     NoteheadWhole,
     NoteheadHalf,
     NoteheadBlack,
+    NoteheadXBlack,
+    NoteheadCircleX,
+    NoteheadDiamondBlack,
+    NoteheadDiamondHalf,
+    NoteheadDiamondWhole,
 
     AccidentalSharp,
     AccidentalFlat,
@@ -90,7 +95,7 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 70] = [
+    pub const ALL: [Glyph; 75] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -101,6 +106,11 @@ impl Glyph {
         Glyph::NoteheadWhole,
         Glyph::NoteheadHalf,
         Glyph::NoteheadBlack,
+        Glyph::NoteheadXBlack,
+        Glyph::NoteheadCircleX,
+        Glyph::NoteheadDiamondBlack,
+        Glyph::NoteheadDiamondHalf,
+        Glyph::NoteheadDiamondWhole,
         Glyph::AccidentalSharp,
         Glyph::AccidentalFlat,
         Glyph::AccidentalNatural,
@@ -225,6 +235,11 @@ impl Glyph {
             NoteheadWhole => '\u{E0A2}',
             NoteheadHalf => '\u{E0A3}',
             NoteheadBlack => '\u{E0A4}',
+            NoteheadXBlack => '\u{E0A9}',
+            NoteheadCircleX => '\u{E0B3}',
+            NoteheadDiamondBlack => '\u{E0DB}',
+            NoteheadDiamondHalf => '\u{E0D9}',
+            NoteheadDiamondWhole => '\u{E0D8}',
             AccidentalSharp => '\u{E262}',
             AccidentalFlat => '\u{E260}',
             AccidentalNatural => '\u{E261}',
@@ -302,6 +317,11 @@ impl Glyph {
             NoteheadWhole => "noteheadWhole",
             NoteheadHalf => "noteheadHalf",
             NoteheadBlack => "noteheadBlack",
+            NoteheadXBlack => "noteheadXBlack",
+            NoteheadCircleX => "noteheadCircleX",
+            NoteheadDiamondBlack => "noteheadDiamondBlack",
+            NoteheadDiamondHalf => "noteheadDiamondHalf",
+            NoteheadDiamondWhole => "noteheadDiamondWhole",
             AccidentalSharp => "accidentalSharp",
             AccidentalFlat => "accidentalFlat",
             AccidentalNatural => "accidentalNatural",

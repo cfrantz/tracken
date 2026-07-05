@@ -117,8 +117,8 @@ impl FontMetrics {
 
     fn notehead_width(&self, g: Glyph) -> f32 {
         match g {
-            Glyph::NoteheadWhole => self.notehead_whole_w,
-            Glyph::NoteheadHalf => self.notehead_half_w,
+            Glyph::NoteheadWhole | Glyph::NoteheadDiamondWhole => self.notehead_whole_w,
+            Glyph::NoteheadHalf | Glyph::NoteheadDiamondHalf | Glyph::NoteheadCircleX => self.notehead_half_w,
             _ => self.notehead_black_w,
         }
     }
@@ -553,12 +553,23 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         continue;
                     }
                     let (head, flags, dots, stemmed) = classify(n.duration.0);
-                    let nw = m.notehead_width(head);
                     let clef = change_at(staff.clef, &clef_changes, n.onset);
+                    let nw = if clef == Clef::Percussion {
+                        let first_g = percussion_head(crate::drums::drum_head(n.pitches[0].midi()), head);
+                        m.notehead_width(first_g)
+                    } else {
+                        m.notehead_width(head)
+                    };
                     let ys: Vec<f32> = n.pitches.iter().map(|p| pitch_y(clef, *p)).collect();
 
                     for (pi, &y) in ys.iter().enumerate() {
-                        glyphs.push(GlyphInstance { glyph: head, x, y, voice: Some(v.index) });
+                        let (pi_glyph, pi_nw) = if clef == Clef::Percussion {
+                            let pg = percussion_head(crate::drums::drum_head(n.pitches[pi].midi()), head);
+                            (pg, m.notehead_width(pg))
+                        } else {
+                            (head, nw)
+                        };
+                        glyphs.push(GlyphInstance { glyph: pi_glyph, x, y, voice: Some(v.index) });
                         if let Some(acc) = acc_plan.get(&n.id).and_then(|per| per.get(pi)).copied().flatten() {
                             glyphs.push(GlyphInstance {
                                 glyph: acc,
@@ -570,13 +581,13 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
                         for d in 0..dots {
                             glyphs.push(GlyphInstance {
                                 glyph: Glyph::AugmentationDot,
-                                x: x + nw + DOT_GAP * (d as f32 + 1.0),
+                                x: x + pi_nw + DOT_GAP * (d as f32 + 1.0),
                                 y,
                                 voice: Some(v.index),
                             });
                         }
-                        ledger_lines(y, x, nw, &mut ledgers);
-                        hit_rects.push(HitRect { x, y: y - 0.5, w: nw, h: 1.0, note: n.id });
+                        ledger_lines(y, x, pi_nw, &mut ledgers);
+                        hit_rects.push(HitRect { x, y: y - 0.5, w: pi_nw, h: 1.0, note: n.id });
                     }
 
                     // Cents (microtonal) annotations are displayed by the app as
@@ -966,7 +977,7 @@ fn proportional_x(onset: MusicalTime) -> f32 {
 /// Vertical position (staff spaces, `y=0` top line) of a pitch in a clef.
 pub fn pitch_y(clef: Clef, pitch: Pitch) -> f32 {
     if clef == Clef::Percussion {
-        return 2.0;
+        return crate::drums::drum_y(pitch.midi());
     }
     // (reference diatonic, y of that reference line)
     let (ref_dia, ref_y) = match clef {
@@ -1034,6 +1045,24 @@ pub fn classify(dur: Rational64) -> (Glyph, u8, u8, bool) {
         }
     }
     (Glyph::NoteheadBlack, 0, 0, true) // fallback (e.g. irregular tuplet member)
+}
+
+fn percussion_head(shape: crate::drums::HeadShape, base: Glyph) -> Glyph {
+    use crate::drums::HeadShape;
+    match shape {
+        HeadShape::Normal => base,
+        HeadShape::X => match base {
+            Glyph::NoteheadWhole => Glyph::NoteheadDiamondWhole,
+            Glyph::NoteheadHalf => Glyph::NoteheadDiamondHalf,
+            _ => Glyph::NoteheadXBlack,
+        },
+        HeadShape::CircleX => Glyph::NoteheadCircleX,
+        HeadShape::Diamond => match base {
+            Glyph::NoteheadWhole => Glyph::NoteheadDiamondWhole,
+            Glyph::NoteheadHalf => Glyph::NoteheadDiamondHalf,
+            _ => Glyph::NoteheadDiamondBlack,
+        },
+    }
 }
 
 fn rest_glyph(dur: MusicalDuration) -> (Glyph, f32) {
@@ -1401,7 +1430,10 @@ fn accidental_plan(
     length: MusicalDuration,
     key_changes: &[(MusicalTime, KeySignature)],
 ) -> HashMap<NoteId, Vec<Option<Glyph>>> {
-    let percussion = staff.clef == Clef::Percussion;
+    // Drums never draw accidentals: the spelled pitch is just a MIDI-key carrier.
+    if staff.clef == Clef::Percussion {
+        return HashMap::new();
+    }
     let mut notes: Vec<(u8, &Note)> = Vec::new();
     for v in staff.voices.values() {
         for el in &v.elements {
@@ -1421,11 +1453,7 @@ fn accidental_plan(
             state.clear();
             next_start += 1;
         }
-        let key = if percussion {
-            KeySignature::default()
-        } else {
-            change_at(staff.default_key, key_changes, n.onset)
-        };
+        let key = change_at(staff.default_key, key_changes, n.onset);
         let mut per = Vec::with_capacity(n.pitches.len());
         for p in &n.pitches {
             let effective = state.get(&(p.step, p.octave)).copied().unwrap_or_else(|| key_alter(key, p.step));
@@ -2167,8 +2195,9 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let bboxes = v.get("glyphBBoxes").expect("glyphBBoxes");
         for g in [
-            Glyph::GClef, Glyph::FClef, Glyph::CClef, Glyph::NoteheadWhole, Glyph::NoteheadHalf,
-            Glyph::NoteheadBlack, Glyph::AccidentalSharp, Glyph::AccidentalFlat, Glyph::AccidentalNatural,
+            Glyph::GClef, Glyph::FClef, Glyph::CClef, Glyph::PercussionClef, Glyph::NoteheadWhole, Glyph::NoteheadHalf,
+            Glyph::NoteheadBlack, Glyph::NoteheadXBlack, Glyph::NoteheadCircleX, Glyph::NoteheadDiamondBlack,
+            Glyph::NoteheadDiamondHalf, Glyph::NoteheadDiamondWhole, Glyph::AccidentalSharp, Glyph::AccidentalFlat, Glyph::AccidentalNatural,
             Glyph::RestQuarter, Glyph::Rest8th, Glyph::Flag8thUp, Glyph::AugmentationDot,
             Glyph::GClefChange, Glyph::FClefChange, Glyph::CClefChange,
             Glyph::DynamicP, Glyph::DynamicF, Glyph::DynamicMf,
@@ -2452,5 +2481,120 @@ mod tests {
         assert_eq!(noteheads.len(), 2);
         assert!((m.x0 - noteheads[0]).abs() < 0.01);
         assert!((m.x1 - (noteheads[1] + FontMetrics::default().notehead_black_w)).abs() < 0.01);
+    }
+
+    #[test]
+    fn percussion_notes_use_drum_rows_and_heads() {
+        use crate::pitch::spell_midi;
+        use crate::staff::KeySignature;
+
+        let key_sig = KeySignature::default();
+
+        // 1. Snare (38) quarter note at onset 0
+        // Snare y is 1.5, normal head -> NoteheadBlack (since quarter note)
+        let snare = Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), spell_midi(38, key_sig));
+
+        // 2. Closed Hi-Hat (42) quarter note at onset 1
+        // Hi-hat y is -0.5, X head -> NoteheadXBlack
+        // Closed hi-hat MIDI key 42 has a sharp if spelled as F#2, but no accidental should be emitted
+        let closed_hh = Note::single(NoteId(2), MusicalTime::quarters(1), MusicalDuration::quarters(1), spell_midi(42, key_sig));
+
+        // 3. Open Hi-Hat (46) quarter note at onset 2
+        // Open hi-hat y is -0.5, CircleX head -> NoteheadCircleX
+        let open_hh = Note::single(NoteId(3), MusicalTime::quarters(2), MusicalDuration::quarters(1), spell_midi(46, key_sig));
+
+        // 4. Ride Bell (53) half note at onset 3
+        // Ride bell y is 0.0, Diamond head -> NoteheadDiamondHalf (since half note)
+        let ride_bell = Note::single(NoteId(4), MusicalTime::quarters(3), MusicalDuration::quarters(2), spell_midi(53, key_sig));
+
+        // 5. Pedal Hi-Hat or half-note hi-hat (42) at onset 5
+        // Hi-hat (42) half note -> NoteheadDiamondHalf (since X head + half note falls back to diamond)
+        let half_hh = Note::single(NoteId(5), MusicalTime::quarters(5), MusicalDuration::quarters(2), spell_midi(42, key_sig));
+
+        let staff = staff_one_voice(Clef::Percussion, vec![snare, closed_hh, open_hh, ride_bell, half_hh]);
+        let sl = layout_staff(&staff, MusicalDuration::quarters(7), &MeterMap::default(), &FontMetrics::default());
+
+        // Check glyphs
+        // Snare
+        let g_snare = sl.glyphs.iter().find(|g| g.voice == Some(0) && (g.x - proportional_x(MusicalTime::quarters(0))).abs() < 0.01).unwrap();
+        assert_eq!(g_snare.glyph, Glyph::NoteheadBlack);
+        assert_eq!(g_snare.y, 1.5);
+
+        // Closed Hi-Hat
+        let g_chh = sl.glyphs.iter().find(|g| g.voice == Some(0) && (g.x - proportional_x(MusicalTime::quarters(1))).abs() < 0.01).unwrap();
+        assert_eq!(g_chh.glyph, Glyph::NoteheadXBlack);
+        assert_eq!(g_chh.y, -0.5);
+
+        // No accidentals should be emitted for any notes (note_accidentals should be empty)
+        assert!(note_accidentals(&sl).is_empty());
+
+        // Open Hi-Hat
+        let g_ohh = sl.glyphs.iter().find(|g| g.voice == Some(0) && (g.x - proportional_x(MusicalTime::quarters(2))).abs() < 0.01).unwrap();
+        assert_eq!(g_ohh.glyph, Glyph::NoteheadCircleX);
+        assert_eq!(g_ohh.y, -0.5);
+
+        // Ride Bell (half note)
+        let g_bell = sl.glyphs.iter().find(|g| g.voice == Some(0) && (g.x - proportional_x(MusicalTime::quarters(3))).abs() < 0.01).unwrap();
+        assert_eq!(g_bell.glyph, Glyph::NoteheadDiamondHalf);
+        assert_eq!(g_bell.y, 0.0);
+
+        // Half-note Hi-Hat
+        let g_half_hh = sl.glyphs.iter().find(|g| g.voice == Some(0) && (g.x - proportional_x(MusicalTime::quarters(5))).abs() < 0.01).unwrap();
+        assert_eq!(g_half_hh.glyph, Glyph::NoteheadDiamondHalf);
+        assert_eq!(g_half_hh.y, -0.5);
+    }
+
+    #[test]
+    fn two_voice_percussion_stems_split_up_down() {
+        use crate::pitch::spell_midi;
+        use crate::staff::KeySignature;
+
+        let key_sig = KeySignature::default();
+        let mut voices = IndexMap::new();
+
+        // Voice 0 (hands / snare v0, key 38)
+        voices.insert(
+            VoiceId(0),
+            Voice {
+                index: 0,
+                elements: vec![Element::Note(Note::single(
+                    NoteId(1),
+                    MusicalTime::quarters(0),
+                    MusicalDuration::quarters(1),
+                    spell_midi(38, key_sig),
+                ))],
+            },
+        );
+
+        // Voice 1 (feet / bass drum v1, key 36)
+        voices.insert(
+            VoiceId(1),
+            Voice {
+                index: 1,
+                elements: vec![Element::Note(Note::single(
+                    NoteId(2),
+                    MusicalTime::quarters(0),
+                    MusicalDuration::quarters(1),
+                    spell_midi(36, key_sig),
+                ))],
+            },
+        );
+
+        let staff = Staff {
+            clef: Clef::Percussion,
+            voices,
+            ..Default::default()
+        };
+
+        let sl = layout_staff(&staff, MusicalDuration::quarters(4), &MeterMap::default(), &FontMetrics::default());
+
+        assert_eq!(sl.stems.len(), 2);
+        let v0 = sl.stems.iter().find(|s| s.voice == 0).unwrap();
+        let v1 = sl.stems.iter().find(|s| s.voice == 1).unwrap();
+
+        // Voice 0 stem up (y1 < y0)
+        assert!(v0.y1 < v0.y0, "voice 0 stem rises (up-stem)");
+        // Voice 1 stem down (y1 > y0)
+        assert!(v1.y1 > v1.y0, "voice 1 stem falls (down-stem)");
     }
 }
