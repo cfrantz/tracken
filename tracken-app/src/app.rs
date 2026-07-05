@@ -123,6 +123,8 @@ enum Interaction {
 enum TeOwner {
     Staff { part: PartId, at: usize },
     Note { part: PartId, voice: VoiceId, note: NoteId },
+    /// A program-change staff event's embedded label (event index `at`).
+    ProgramChange { part: PartId, at: usize },
 }
 
 /// A text event collected for the overlay: an owned snapshot with everything
@@ -1245,6 +1247,11 @@ impl App {
                     self.add_text_event_at(pos);
                 }
             }
+            if ui.menu_item("Add program change") {
+                if let Some(pos) = self.right_click_pos {
+                    self.add_program_change_at(pos);
+                }
+            }
         });
         self.cents_popup(ui, "cents_note");
     }
@@ -2266,30 +2273,44 @@ impl App {
         }
     }
 
-    fn add_text_event_at(&mut self, pos: [f32; 2]) {
-        let clip_id = self.clip;
-        let Some(clip) = self.comp.clips.get(&clip_id) else { return; };
+    /// Map a canvas click to (part under the click y, grid-snapped onset at the
+    /// click x). Shared by the "Add text event" / "Add program change" actions.
+    fn canvas_target_at(&self, pos: [f32; 2]) -> Option<(PartId, MusicalTime)> {
+        let clip = self.comp.clips.get(&self.clip)?;
         let space = self.space;
         let y_rel = pos[1];
 
-        let mut target = None;
+        let mut part = None;
         for (i, (part_id, _)) in clip.parts.iter().enumerate() {
-            let ps = &self.layout.staves[i];
-            let y_offset_i = ps.y_offset;
-            let start_y = y_offset_i * space;
-            let end_y = (y_offset_i + 4.0) * space;
-            if y_rel >= start_y && y_rel <= end_y {
-                target = Some(*part_id);
+            let y_offset_i = self.layout.staves[i].y_offset;
+            if y_rel >= y_offset_i * space && y_rel <= (y_offset_i + 4.0) * space {
+                part = Some(*part_id);
                 break;
             }
         }
+        let part = part?;
 
-        let Some(part) = target else { return; };
-
-        let q = self.layout.spacing.quarters_at_x(pos[0] / self.space).max(0.0);
+        let q = self.layout.spacing.quarters_at_x(pos[0] / space).max(0.0);
         let step = self.effective_grid().as_quarters_f64();
         let snapped = (q / step).round() * step;
         let onset = MusicalTime::frac((snapped * 5040.0).round() as i64, 5040);
+        Some((part, onset))
+    }
+
+    /// The bank+program of a part's bound-track default instrument (else 0/0):
+    /// a sensible starting preset for a new program change.
+    fn part_default_preset(&self, part: PartId) -> (u16, u8) {
+        self.bound_track(part)
+            .and_then(|t| self.comp.tracks.get(&t))
+            .and_then(|t| self.comp.instruments.get(&t.instrument))
+            .and_then(|i| i.articulations.get(&i.default_articulation))
+            .map(|a| (a.midi.bank, a.midi.program))
+            .unwrap_or((0, 0))
+    }
+
+    fn add_text_event_at(&mut self, pos: [f32; 2]) {
+        let clip_id = self.clip;
+        let Some((part, onset)) = self.canvas_target_at(pos) else { return; };
 
         let id = self.comp.ids.fresh();
         let te = TextEvent {
@@ -2319,12 +2340,39 @@ impl App {
         self.recompute();
     }
 
-    /// Delete a selected text event. Only free staff text events are deletable;
-    /// a note's cents annotation is not — clearing the note's cents (set to 0)
-    /// removes the box instead (see the inspector), so Delete is a no-op there.
+    fn add_program_change_at(&mut self, pos: [f32; 2]) {
+        let clip_id = self.clip;
+        let Some((part, onset)) = self.canvas_target_at(pos) else { return; };
+
+        let (bank, program) = self.part_default_preset(part);
+        let id = self.comp.ids.fresh();
+        let kind = StaffEventKind::ProgramChange {
+            target_voice: None,
+            bank,
+            program,
+            label: TextEvent::default_program_label(id),
+        };
+
+        self.history.begin("Add program change");
+        let at = self.comp.clips[&clip_id].parts[&part].staff.events.iter()
+            .take_while(|x| x.onset <= onset)
+            .count();
+        self.history.execute(&mut self.comp, Box::new(AddStaffEvent { clip: clip_id, part, at, value: StaffEvent { onset, kind } }));
+        self.history.commit();
+        self.selected_text_event = Some(id);
+        self.recompute();
+    }
+
+    /// Delete a selected text event. Free staff text events and program changes
+    /// are deletable staff events; a note's cents annotation is not — clearing
+    /// the note's cents (set to 0) removes that box instead.
     fn delete_text_event(&mut self, te_id: TextEventId) {
-        let Some((TeOwner::Staff { part, at }, _)) = self.find_text_event(te_id) else { return };
-        self.history.begin("Delete text event");
+        let (part, at) = match self.find_text_event(te_id) {
+            Some((TeOwner::Staff { part, at }, _)) => (part, at),
+            Some((TeOwner::ProgramChange { part, at }, _)) => (part, at),
+            _ => return,
+        };
+        self.history.begin("Delete staff event");
         self.history.execute(&mut self.comp, Box::new(RemoveStaffEvent { clip: self.clip, part, at }));
         self.history.commit();
         self.recompute();
@@ -2635,6 +2683,18 @@ impl App {
                     });
                 }
             }
+            for (at, ev) in part.staff.events.iter().enumerate() {
+                if let StaffEventKind::ProgramChange { bank, program, label, .. } = &ev.kind {
+                    out.push(TeInstance {
+                        te: label.clone(),
+                        display: self.preset_name(*bank, *program),
+                        derived_text: true,
+                        onset: ev.onset,
+                        staff_index: i,
+                        owner: TeOwner::ProgramChange { part: *part_id, at },
+                    });
+                }
+            }
             for (voice_id, voice) in &part.staff.voices {
                 for el in &voice.elements {
                     let Element::Note(n) = el else { continue };
@@ -2652,6 +2712,15 @@ impl App {
             }
         }
         out
+    }
+
+    /// Display name for a SoundFont preset — the box text for a program change.
+    fn preset_name(&self, bank: u16, program: u8) -> String {
+        self.presets
+            .iter()
+            .find(|p| p.bank == bank && p.program == program)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("{bank}:{program}"))
     }
 
     /// Locate the text event with `id`, returning its owner and a clone.
@@ -2686,6 +2755,25 @@ impl App {
                 if let Some(mut n) = self.locate_note(note).map(|(_, _, _, n)| n) {
                     n.cents_label = Some(te);
                     self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice, note, value: n }));
+                }
+            }
+            TeOwner::ProgramChange { part, at } => {
+                // Rebuild the event with the mutated label, keeping its data.
+                if let Some(ev) = self
+                    .comp
+                    .clips
+                    .get(&self.clip)
+                    .and_then(|c| c.parts.get(&part))
+                    .and_then(|p| p.staff.events.get(at))
+                    .cloned()
+                {
+                    if let StaffEventKind::ProgramChange { target_voice, bank, program, .. } = ev.kind {
+                        let value = StaffEvent {
+                            onset: ev.onset,
+                            kind: StaffEventKind::ProgramChange { target_voice, bank, program, label: te },
+                        };
+                        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip: self.clip, part, at, value }));
+                    }
                 }
             }
         }
