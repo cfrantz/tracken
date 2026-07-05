@@ -247,10 +247,34 @@ impl App {
         ui.set_cursor_pos([0.0, top]);
         let rmin = ui.cursor_screen_pos();
         let rmax = [rmin[0] + (GUTTER_W - 2.0), rmin[1] + (row_h - 4.0)];
-        let bg = if self.active_part == pid {
-            [0.32, 0.44, 0.62, 0.28]
+        let track = self.bound_track(pid).and_then(|tid| self.comp.tracks.get(&tid));
+        let base_col = if let Some(track) = &track {
+            if let Some(c) = track.color {
+                Some([c.r, c.g, c.b])
+            } else {
+                match &track.backing {
+                    TrackBacking::Vpg(_) => None,
+                    TrackBacking::Single(_) => {
+                        let c = crate::notation::VoicePalette::default_palette().0[0];
+                        Some([c[0], c[1], c[2]])
+                    }
+                }
+            }
         } else {
-            [0.55, 0.55, 0.60, 0.07]
+            None
+        };
+        let bg = if let Some(col) = base_col {
+            if self.active_part == pid {
+                [col[0] * 0.5, col[1] * 0.5, col[2] * 0.5, 0.4]
+            } else {
+                [col[0] * 0.3, col[1] * 0.3, col[2] * 0.3, 0.25]
+            }
+        } else {
+            if self.active_part == pid {
+                [0.35, 0.35, 0.35, 0.4]
+            } else {
+                [0.2, 0.2, 0.2, 0.25]
+            }
         };
         ui.get_window_draw_list().add_rect(rmin, rmax, bg).filled(true).rounding(3.0).build();
 
@@ -402,6 +426,31 @@ impl App {
             });
             if ui.menu_item("Delete track") {
                 self.delete_part(pid);
+            }
+            if let Some(tid) = self.bound_track(pid) {
+                if let Some(track) = self.comp.tracks.get(&tid).cloned() {
+                    ui.separator();
+                    ui.text("Color:");
+                    ui.same_line();
+                    let effective = track.color.unwrap_or_else(|| {
+                        let c = crate::notation::VoicePalette::default_palette().0[0];
+                        Color::rgb(c[0], c[1], c[2])
+                    });
+                    let cur = [effective.r, effective.g, effective.b];
+                    if let Some(rgb) = self.color_swatch(ui, tid, &format!("guttercolpop{}", pid.0), usize::MAX, cur) {
+                        let mut t = track.clone();
+                        t.color = Some(Color::rgb(rgb[0], rgb[1], rgb[2]));
+                        self.exec_set_track(tid, t);
+                    }
+                    if track.color.is_some() {
+                        ui.same_line();
+                        if ui.small_button("Reset") {
+                            let mut t = track.clone();
+                            t.color = None;
+                            self.exec_set_track(tid, t);
+                        }
+                    }
+                }
             }
             ui.separator();
             if ui.menu_item("+ bar") {

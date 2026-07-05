@@ -29,7 +29,7 @@ impl App {
     /// picker on release, or a preset click — else `None`. `key` selects this
     /// widget's slot in the cross-frame edit buffer (a VPG member index, or
     /// `usize::MAX` for a track-level color) so a live drag doesn't snap back.
-    fn color_swatch(
+    pub(super) fn color_swatch(
         &mut self,
         ui: &Ui,
         tid: TrackId,
