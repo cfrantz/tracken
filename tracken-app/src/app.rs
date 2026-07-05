@@ -127,6 +127,30 @@ enum TeOwner {
     ProgramChange { part: PartId, at: usize },
 }
 
+impl TeOwner {
+    /// The `(part, staff-event index)` for owners whose `onset` is their own and
+    /// can be retimed — every staff-event annotation (text events, program
+    /// changes, future CC/effects). `None` for note-owned boxes, whose time is
+    /// the note's.
+    fn staff_location(&self) -> Option<(PartId, usize)> {
+        match *self {
+            TeOwner::Staff { part, at } | TeOwner::ProgramChange { part, at } => Some((part, at)),
+            TeOwner::Note { .. } => None,
+        }
+    }
+}
+
+/// The embedded annotation box of a staff-event kind, mutably. The single point
+/// where staff-event-based annotations opt into the shared retime / box-drag
+/// machinery — a new kind adds one arm here.
+fn staff_event_label_mut(kind: &mut StaffEventKind) -> Option<&mut TextEvent> {
+    match kind {
+        StaffEventKind::Text(te) => Some(te),
+        StaffEventKind::ProgramChange { label, .. } => Some(label),
+        _ => None,
+    }
+}
+
 /// A text event collected for the overlay: an owned snapshot with everything
 /// needed to place, hit-test, draw, and route edits for it — whether it is a
 /// free staff text event or a note's derived cents annotation.
@@ -1113,6 +1137,8 @@ impl App {
                 }
                 Interaction::DragText { id, start, cur, orig_dx, orig_dy } => {
                     if drag_moved(start, cur) {
+                        // The box is a purely visual label offset; retiming is done
+                        // by dragging the leader endpoint (or the inspector Time).
                         let ndx = orig_dx + (cur[0] - start[0]) / self.space;
                         let ndy = orig_dy + (cur[1] - start[1]) / self.space;
                         self.commit_text_event_offset(id, ndx, ndy);
@@ -1124,7 +1150,14 @@ impl App {
                         let ndx = orig[0] + (cur[0] - start[0]) / self.space;
                         let ndy = orig[1] + (cur[1] - start[1]) / self.space;
                         let mut pts = self.leader_points_of(id);
-                        if index < pts.len() {
+                        // Dragging the endpoint (last vertex) of a retimeable
+                        // annotation retimes it (onset snaps to the grid under the
+                        // dropped tip). Intermediate joints — and any leader on a
+                        // non-retimeable cents box — just move the vertex.
+                        let is_endpoint = index + 1 == pts.len();
+                        if is_endpoint && self.text_event_onset(id).is_some() {
+                            self.retime_by_endpoint(id, index, ndx, ndy);
+                        } else if index < pts.len() {
                             pts[index] = [ndx, ndy];
                             self.commit_leader_points(id, pts);
                         }
@@ -2289,12 +2322,7 @@ impl App {
             }
         }
         let part = part?;
-
-        let q = self.layout.spacing.quarters_at_x(pos[0] / space).max(0.0);
-        let step = self.effective_grid().as_quarters_f64();
-        let snapped = (q / step).round() * step;
-        let onset = MusicalTime::frac((snapped * 5040.0).round() as i64, 5040);
-        Some((part, onset))
+        Some((part, self.snapped_onset_at_x(pos[0])))
     }
 
     /// The bank+program of a part's bound-track default instrument (else 0/0):
@@ -2731,6 +2759,98 @@ impl App {
             .map(|ti| (ti.owner, ti.te))
     }
 
+    /// The onset of `id`'s event if it is retimeable (a staff-event annotation);
+    /// `None` for note-owned cents boxes (their time is the note's).
+    fn text_event_onset(&self, id: TextEventId) -> Option<MusicalTime> {
+        let (owner, _) = self.find_text_event(id)?;
+        let (part, at) = owner.staff_location()?;
+        self.comp.clips.get(&self.clip)?.parts.get(&part)?.staff.events.get(at).map(|e| e.onset)
+    }
+
+    /// Move a retimeable annotation to `new_onset`, applying `f` to its embedded
+    /// label box, preserving its kind. Kind-agnostic: it rewrites the whole
+    /// `StaffEvent`, so every staff-event annotation is covered. One undo entry.
+    fn retime_with(&mut self, id: TextEventId, new_onset: MusicalTime, f: impl FnOnce(&mut TextEvent)) {
+        let Some((owner, _)) = self.find_text_event(id) else { return };
+        let Some((part, at)) = owner.staff_location() else { return };
+        let Some(mut ev) = self
+            .comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&part))
+            .and_then(|p| p.staff.events.get(at))
+            .cloned()
+        else {
+            return;
+        };
+        ev.onset = new_onset;
+        if let Some(label) = staff_event_label_mut(&mut ev.kind) {
+            f(label);
+        }
+        self.history.begin("Retime annotation");
+        self.history.execute(&mut self.comp, Box::new(RemoveStaffEvent { clip: self.clip, part, at }));
+        // Insert index among the now-shorter, onset-sorted event list.
+        let idx = self.comp.clips[&self.clip].parts[&part]
+            .staff
+            .events
+            .iter()
+            .take_while(|x| x.onset <= new_onset)
+            .count();
+        self.history.execute(&mut self.comp, Box::new(AddStaffEvent { clip: self.clip, part, at: idx, value: ev }));
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Retime an annotation, leaving its label box untouched (inspector Time).
+    fn retime_text_event(&mut self, id: TextEventId, new_onset: MusicalTime) {
+        self.retime_with(id, new_onset, |_| {});
+    }
+
+    /// Retime by dragging the leader endpoint to a new score x: the onset snaps
+    /// to the grid under the dropped tip, while the box and other joints stay
+    /// visually put (their offsets shift by the moved anchor) and the tip keeps
+    /// its dragged position. `index` is the endpoint's leader-point index; `ndx`
+    /// / `ndy` are its dragged offsets from the OLD anchor (staff spaces).
+    fn retime_by_endpoint(&mut self, id: TextEventId, index: usize, ndx: f32, ndy: f32) {
+        let Some(old_onset) = self.text_event_onset(id) else { return };
+        let a_old = self.layout.spacing.x(old_onset);
+        let q = self.layout.spacing.quarters_at_x(a_old + ndx).max(0.0);
+        // Snap the tip's x (and thus the onset) to the grid, like note placement;
+        // "No grid" allows free position/time (fine 1/5040-quarter resolution).
+        let new_onset = if self.show_grid {
+            self.snap_quarters(q)
+        } else {
+            MusicalTime::frac((q * 5040.0).round() as i64, 5040)
+        };
+        let a_new = self.layout.spacing.x(new_onset);
+        let shift = a_old - a_new; // added to old-anchor offsets to keep them put
+        self.retime_with(id, new_onset, move |label| {
+            label.box_dx += shift;
+            let mut pts = if label.leader_points.is_empty() { vec![[0.0, 0.0]] } else { label.leader_points.clone() };
+            for (i, p) in pts.iter_mut().enumerate() {
+                if i == index {
+                    // The endpoint sits on the (snapped) onset; vertical aim free.
+                    *p = [0.0, ndy];
+                } else {
+                    p[0] += shift;
+                }
+            }
+            label.leader_points = pts;
+        });
+    }
+
+    /// Snap a quarter-note position to the effective grid, as a `MusicalTime`.
+    fn snap_quarters(&self, q: f64) -> MusicalTime {
+        let step = self.effective_grid().as_quarters_f64();
+        let snapped = (q.max(0.0) / step).round() * step;
+        MusicalTime::frac((snapped * 5040.0).round() as i64, 5040)
+    }
+
+    /// Grid-snapped onset for a canvas x (pixels from origin), like creation.
+    fn snapped_onset_at_x(&self, x_rel: f32) -> MusicalTime {
+        self.snap_quarters(self.layout.spacing.quarters_at_x(x_rel / self.space))
+    }
+
     /// Apply `edit` to whichever model event owns `id`, as one undo entry under
     /// `label`. `f` mutates the stored `TextEvent`; for a note owner it rewrites
     /// the note's `cents_label`.
@@ -2873,6 +2993,8 @@ impl App {
                     }),
                 _ => None,
             };
+            // Onset of a retimeable annotation (staff event); None for cents boxes.
+            let retime_onset = self.text_event_onset(id);
             let program_voices: Vec<u8> = match (program_owner, self.find_text_event(id)) {
                 (Some(_), Some((TeOwner::ProgramChange { part, .. }, _))) => self
                     .comp
@@ -2901,6 +3023,8 @@ impl App {
             let mut cents_change: Option<Option<i16>> = None;
             // Some((target_voice, bank, program)) once a program-change edit commits.
             let mut program_change: Option<(Option<u8>, u16, u8)> = None;
+            // Some(new onset) once a Time edit commits.
+            let mut retime: Option<MusicalTime> = None;
 
             if let Some((_, cur_cents)) = cents_owner {
                 ui.text("Pitch offset (cents)");
@@ -2954,6 +3078,16 @@ impl App {
                 ui.input_text_multiline("##te_text", &mut edit.text, [0.0, 60.0]).build();
                 if ui.is_item_deactivated_after_edit() {
                     commit = true;
+                }
+            }
+
+            // Time (onset) — only for retimeable staff-event annotations.
+            if let Some(onset) = retime_onset {
+                let mut beats = onset.as_quarters_f64() as f32;
+                ui.set_next_item_width(120.0);
+                ui.input_float("Time (beats)", &mut beats).build();
+                if ui.is_item_deactivated_after_edit() {
+                    retime = Some(self.snap_quarters(beats as f64));
                 }
             }
 
@@ -3051,6 +3185,9 @@ impl App {
             }
             if let Some((tv, bank, program)) = program_change {
                 self.set_program_change(id, tv, bank, program);
+            }
+            if let Some(new_onset) = retime {
+                self.retime_text_event(id, new_onset);
             }
             if delete {
                 self.delete_text_event(id);
