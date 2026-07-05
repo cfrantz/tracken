@@ -245,6 +245,7 @@ pub struct App {
     default_soundfont: PathBuf,
     /// Presets of the loaded SoundFont, for the instrument editor's picker.
     presets: Vec<PresetInfo>,
+    duration_textures: HashMap<String, imgui::TextureId>,
 
     // editor state
     cursor: MusicalTime,
@@ -309,7 +310,13 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(leland: imgui::FontId, space: f32, metrics: FontMetrics, soundfont: &Path) -> Self {
+    pub fn new(
+        leland: imgui::FontId,
+        space: f32,
+        metrics: FontMetrics,
+        soundfont: &Path,
+        duration_textures: HashMap<String, imgui::TextureId>,
+    ) -> Self {
         let comp = minimal_project(soundfont);
         let clip = *comp.clips.keys().next().unwrap();
         let active_part = *comp.clips[&clip].parts.keys().next().unwrap();
@@ -318,6 +325,7 @@ impl App {
 
         let mut app = App {
             comp,
+            duration_textures,
             history: History::default(),
             clip,
             open_clips: vec![clip],
@@ -843,7 +851,12 @@ impl App {
             ("64th", MusicalDuration::frac(1, 16)),
         ] {
             ui.same_line();
-            if selected_button(ui, label, self.duration == dur) {
+            let clicked = if let Some(&tex_id) = self.duration_textures.get(label) {
+                selected_image_button(ui, format!("##dur_{label}"), tex_id, [20.0, 20.0], self.duration == dur)
+            } else {
+                selected_button(ui, label, self.duration == dur)
+            };
+            if clicked {
                 self.set_duration(dur);
             }
         }
@@ -4001,6 +4014,19 @@ fn selected_button(ui: &imgui::Ui, label: impl AsRef<str>, selected: bool) -> bo
         )
     });
     ui.button(label)
+}
+
+/// An image button that renders in the accent (active) color while selected, so
+/// mutually-exclusive choices read as a persistent toggle group.
+fn selected_image_button(ui: &imgui::Ui, id: impl AsRef<str>, texture_id: imgui::TextureId, size: [f32; 2], selected: bool) -> bool {
+    let _tokens = selected.then(|| {
+        let accent = ui.style_color(imgui::StyleColor::ButtonActive);
+        (
+            ui.push_style_color(imgui::StyleColor::Button, accent),
+            ui.push_style_color(imgui::StyleColor::ButtonHovered, accent),
+        )
+    });
+    ui.image_button(id, texture_id, size)
 }
 
 /// A button tinted with `color`: dimmed when unselected, full/brightened when

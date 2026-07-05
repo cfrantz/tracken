@@ -1,6 +1,7 @@
 //! `tracken-app` — the imgui shell: notation editor, fragment arranger, input,
 //! preferences, file dialogs. Phase 3b renders a clip as notation.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use glow::HasContext;
@@ -91,11 +92,39 @@ fn main() {
     let gl = platform::glow_context(&context);
     let mut renderer = AutoRenderer::new(gl, &mut imgui_context).expect("failed to create renderer");
 
+    let gl_ref = renderer.gl_context();
+    let mut duration_textures = HashMap::new();
+    for (label, filename) in [
+        ("whole", "duration_whole.png"),
+        ("half", "duration_half.png"),
+        ("quarter", "duration_quarter.png"),
+        ("eighth", "duration_eighth.png"),
+        ("16th", "duration_16th.png"),
+        ("32nd", "duration_32nd.png"),
+        ("64th", "duration_64th.png"),
+    ] {
+        let path = format!("assets/{}", filename);
+        match load_texture(gl_ref, &path) {
+            Ok(tex_id) => {
+                duration_textures.insert(label.to_string(), tex_id);
+            }
+            Err(e) => {
+                eprintln!("Warning: failed to load duration texture {}: {}", path, e);
+            }
+        }
+    }
+
     let metrics = std::fs::read_to_string("assets/Leland.json")
         .ok()
         .map(|j| FontMetrics::from_smufl_json(&j))
         .unwrap_or_default();
-    let mut app = app::App::new(leland, STAFF_SPACE, metrics, std::path::Path::new("assets/GeneralUser_LV2.sf2"));
+    let mut app = app::App::new(
+        leland,
+        STAFF_SPACE,
+        metrics,
+        std::path::Path::new("assets/GeneralUser_LV2.sf2"),
+        duration_textures,
+    );
 
     let mut last_frame = Instant::now();
 
@@ -139,4 +168,34 @@ fn main() {
             }
         })
         .unwrap();
+}
+
+fn load_texture(gl: &glow::Context, path: &str) -> Result<imgui::TextureId, String> {
+    let img = image::open(path)
+        .map_err(|e| format!("Failed to open {path}: {e}"))?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    let data = img.into_raw();
+    unsafe {
+        let tex = gl.create_texture().map_err(|e| format!("GL texture creation failed: {e}"))?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA as i32,
+            width as i32,
+            height as i32,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            Some(&data),
+        );
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        let raw_id: u32 = std::mem::transmute(tex);
+        Ok(imgui::TextureId::new(raw_id as usize))
+    }
 }
