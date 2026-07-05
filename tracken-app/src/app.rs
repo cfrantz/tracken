@@ -264,6 +264,10 @@ pub struct App {
     /// Panel edit buffer for the selected text event, kept across frames so
     /// in-progress typing/slider drags aren't lost to a per-frame reload.
     te_edit: Option<(TextEventId, TextEvent)>,
+    /// Persistent (controller, value) buffer for a selected CC annotation's
+    /// inspector, so the Value slider survives per-frame reloads mid-drag
+    /// (imgui would otherwise reset it to the committed value each frame).
+    te_cc: Option<(TextEventId, u8, u8)>,
     right_click_pos: Option<[f32; 2]>,
     arr_selection: Option<PlacementId>,
     arr_drag: Option<ArrDrag>,
@@ -339,6 +343,7 @@ impl App {
             press_note: None,
             selected_text_event: None,
             te_edit: None,
+            te_cc: None,
             right_click_pos: None,
             arr_selection: None,
             arr_drag: None,
@@ -3051,6 +3056,35 @@ impl App {
         self.recompute();
     }
 
+    /// Commit a new controller/value/target for a CC (one undo entry), keeping
+    /// its label box. Triggers `recompute` so the effect updates.
+    fn set_raw_midi_cc(&mut self, id: TextEventId, target_voice: Option<u8>, controller: u8, value: u8) {
+        let Some((TeOwner::RawMidi { part, at }, _)) = self.find_text_event(id) else { return };
+        let Some(ev) = self
+            .comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&part))
+            .and_then(|p| p.staff.events.get(at))
+            .cloned()
+        else {
+            return;
+        };
+        let StaffEventKind::RawMidi { label, .. } = ev.kind else { return };
+        let value = StaffEvent {
+            onset: ev.onset,
+            kind: StaffEventKind::RawMidi {
+                target_voice,
+                msg: MidiMessage::ControlChange { controller, value },
+                label,
+            },
+        };
+        self.history.begin("CC / effect");
+        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip: self.clip, part, at, value }));
+        self.history.commit();
+        self.recompute();
+    }
+
     /// Commit a dragged box offset (one undo entry per drag).
     fn commit_text_event_offset(&mut self, id: TextEventId, dx: f32, dy: f32) {
         self.edit_text_event(id, "Move text event", move |te| {
@@ -3119,10 +3153,33 @@ impl App {
                     }),
                 _ => None,
             };
+            // A control change shows a controller picker + a value slider + a
+            // target-voice selector. Read its current data (controller, value,
+            // target_voice) the same way.
+            let cc_owner: Option<(u8, u8, Option<u8>)> = match self.find_text_event(id) {
+                Some((TeOwner::RawMidi { part, at }, _)) => self
+                    .comp
+                    .clips
+                    .get(&self.clip)
+                    .and_then(|c| c.parts.get(&part))
+                    .and_then(|p| p.staff.events.get(at))
+                    .and_then(|ev| match &ev.kind {
+                        StaffEventKind::RawMidi {
+                            msg: MidiMessage::ControlChange { controller, value },
+                            target_voice,
+                            ..
+                        } => Some((*controller, *value, *target_voice)),
+                        _ => None,
+                    }),
+                _ => None,
+            };
             // Onset of a retimeable annotation (staff event); None for cents boxes.
             let retime_onset = self.text_event_onset(id);
-            let program_voices: Vec<u8> = match (program_owner, self.find_text_event(id)) {
-                (Some(_), Some((TeOwner::ProgramChange { part, .. }, _))) => self
+            // The part's voice indices, for the target-voice combo shared by the
+            // program-change and CC branches.
+            let target_voices: Vec<u8> = match self.find_text_event(id) {
+                Some((TeOwner::ProgramChange { part, .. }, _))
+                | Some((TeOwner::RawMidi { part, .. }, _)) => self
                     .comp
                     .clips
                     .get(&self.clip)
@@ -3149,6 +3206,8 @@ impl App {
             let mut cents_change: Option<Option<i16>> = None;
             // Some((target_voice, bank, program)) once a program-change edit commits.
             let mut program_change: Option<(Option<u8>, u16, u8)> = None;
+            // Some((target_voice, controller, value)) once a CC edit commits.
+            let mut cc_change: Option<(Option<u8>, u8, u8)> = None;
             // Some(new onset) once a Time edit commits.
             let mut retime: Option<MusicalTime> = None;
 
@@ -3193,12 +3252,71 @@ impl App {
                     if ui.selectable_config("All voices").selected(target_voice.is_none()).build() {
                         program_change = Some((None, bank, program));
                     }
-                    for vi in &program_voices {
+                    for vi in &target_voices {
                         if ui.selectable_config(format!("Voice {vi}")).selected(target_voice == Some(*vi)).build() {
                             program_change = Some((Some(*vi), bank, program));
                         }
                     }
                 }
+            } else if let Some((committed_ctrl, committed_val, target_voice)) = cc_owner {
+                // (Re)load the persistent (controller, value) buffer when the
+                // selection changes, so a Value-slider drag survives per-frame
+                // rebuilds; otherwise imgui resets it to the committed value.
+                if self.te_cc.map(|(bid, ..)| bid) != Some(id) {
+                    self.te_cc = Some((id, committed_ctrl, committed_val));
+                }
+                let (_, mut controller, mut value) = self.te_cc.unwrap();
+
+                // Controller picker — box text derives from the name + value.
+                let cur_ctrl = match cc_name(controller) {
+                    Some(name) => format!("{controller:03} {name}"),
+                    None => format!("{controller:03} (CC)"),
+                };
+                ui.set_next_item_width(220.0);
+                if let Some(_cb) = ui.begin_combo("Controller", &cur_ctrl) {
+                    for (n, name) in CC_NAMES {
+                        let sel = *n == controller;
+                        if ui.selectable_config(format!("{n:03} {name}")).selected(sel).build() {
+                            controller = *n;
+                            cc_change = Some((target_voice, controller, value));
+                        }
+                    }
+                }
+                // Raw controller number, for arbitrary (unnamed) controllers.
+                let mut cn = controller as i32;
+                ui.set_next_item_width(120.0);
+                ui.input_int("Controller #", &mut cn).build();
+                if ui.is_item_deactivated_after_edit() {
+                    controller = cn.clamp(0, 127) as u8;
+                    cc_change = Some((target_voice, controller, value));
+                }
+                // Value slider (0..=127). Bound to the persistent buffer so the
+                // drag isn't reset each frame; commits once on release.
+                let mut vv = value as i32;
+                ui.set_next_item_width(220.0);
+                ui.slider("Value", 0, 127, &mut vv);
+                value = vv.clamp(0, 127) as u8;
+                if ui.is_item_deactivated_after_edit() {
+                    cc_change = Some((target_voice, controller, value));
+                }
+                // Target voice: all voices of the part, or one (VPG member).
+                let cur_tv = match target_voice {
+                    None => "All voices".to_string(),
+                    Some(v) => format!("Voice {v}"),
+                };
+                ui.set_next_item_width(160.0);
+                if let Some(_cb) = ui.begin_combo("Target", &cur_tv) {
+                    if ui.selectable_config("All voices").selected(target_voice.is_none()).build() {
+                        cc_change = Some((None, controller, value));
+                    }
+                    for vi in &target_voices {
+                        if ui.selectable_config(format!("Voice {vi}")).selected(target_voice == Some(*vi)).build() {
+                            cc_change = Some((Some(*vi), controller, value));
+                        }
+                    }
+                }
+                // Save the in-progress buffer for the next frame.
+                self.te_cc = Some((id, controller, value));
             } else {
                 ui.text("Text");
                 ui.input_text_multiline("##te_text", &mut edit.text, [0.0, 60.0]).build();
@@ -3327,6 +3445,9 @@ impl App {
             }
             if let Some((tv, bank, program)) = program_change {
                 self.set_program_change(id, tv, bank, program);
+            }
+            if let Some((tv, controller, value)) = cc_change {
+                self.set_raw_midi_cc(id, tv, controller, value);
             }
             if let Some(new_onset) = retime {
                 self.retime_text_event(id, new_onset);
