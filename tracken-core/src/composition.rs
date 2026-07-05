@@ -102,7 +102,7 @@ mod tests {
     use crate::instrument::{Articulation, ArticulationTrigger, MidiArticulation};
     use crate::note::{Element, Note};
     use crate::pitch::{Pitch, Step};
-    use crate::staff::{Clef, KeySignature, Staff, Voice, StaffEvent, StaffEventKind, TextEvent};
+    use crate::staff::{Clef, KeySignature, Staff, Voice, StaffEvent, StaffEventKind, TextEvent, MidiMessage};
     use crate::timing::{MusicalDuration, MusicalTime};
     use crate::track::{ChannelSpec, Color, Track, TrackBacking, VirtualPolyphonyGroup, VpgMember};
 
@@ -284,6 +284,28 @@ mod tests {
                 bank: 1,
                 program: 24,
                 label: TextEvent::default_program_label(text_id),
+            },
+        });
+
+        let back = Composition::from_json(&c.to_json().unwrap()).unwrap();
+        assert_eq!(c, back);
+    }
+
+    #[test]
+    fn raw_midi_cc_round_trips() {
+        let mut c = demo();
+        let clip_id = *c.clips.keys().next().unwrap();
+        let part_id = *c.clips.get(&clip_id).unwrap().parts.keys().next().unwrap();
+        let clip = c.clips.get_mut(&clip_id).unwrap();
+        let part = clip.parts.get_mut(&part_id).unwrap();
+        
+        let text_id = c.ids.fresh();
+        part.staff.events.push(StaffEvent {
+            onset: MusicalTime::ZERO,
+            kind: StaffEventKind::RawMidi {
+                target_voice: Some(0),
+                msg: MidiMessage::ControlChange { controller: 93, value: 40 },
+                label: TextEvent::default_cc_label(text_id),
             },
         });
 

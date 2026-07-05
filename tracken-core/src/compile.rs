@@ -16,7 +16,7 @@ use crate::instrument::{ArticulationTrigger, Instrument, MidiArticulation};
 use crate::note::{Dynamic, Element, Marking, Note};
 use crate::perf::{PerfEvent, PerfMsg, Performance};
 use crate::pitch::diatonic_upper;
-use crate::staff::{KeySignature, StaffEventKind};
+use crate::staff::{KeySignature, MidiMessage, StaffEventKind};
 use crate::tempo::{TempoCurve, TempoMap};
 use crate::timing::{MusicalDuration, MusicalTime};
 use crate::track::{Track, TrackBacking};
@@ -370,6 +370,36 @@ fn lower_part(
                 .map(|(_, k)| *k)
                 .unwrap_or(part.staff.default_key);
             lower_note(events, n, channel, transpose, program, track.state.gain, base, &comp.tempo_map, dynamic, key, gliss_target);
+        }
+    }
+
+    for e in &part.staff.events {
+        let StaffEventKind::RawMidi {
+            target_voice,
+            msg: MidiMessage::ControlChange { controller, value },
+            ..
+        } = &e.kind
+        else {
+            continue;
+        };
+        let time = seconds_at(&comp.tempo_map, base + e.onset);
+        // Distinct target channels (a Single-backed track shares one channel across
+        // its voices; a VPG maps each voice to its own channel).
+        let mut channels: Vec<u8> = part
+            .staff
+            .voices
+            .values()
+            .filter(|v| target_voice.is_none() || *target_voice == Some(v.index))
+            .map(|v| channel_for(track, v.index))
+            .collect();
+        channels.sort_unstable();
+        channels.dedup();
+        for channel in channels {
+            events.push(PerfEvent {
+                time,
+                channel,
+                msg: PerfMsg::ControlChange { controller: *controller, value: *value },
+            });
         }
     }
 }
@@ -820,6 +850,126 @@ mod tests {
         
         assert_eq!(chan3_prog, Some(&PerfMsg::Program { bank: 0, program: 40 }));
         assert_eq!(chan5_prog, Some(&PerfMsg::Program { bank: 2, program: 42 }));
+    }
+
+    #[test]
+    fn control_change_emits() {
+        let mut c = one_note_comp();
+        let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+
+        part.staff.events.push(crate::staff::StaffEvent {
+            onset: MusicalTime::quarters(2),
+            kind: StaffEventKind::RawMidi {
+                target_voice: None,
+                msg: MidiMessage::ControlChange { controller: 91, value: 64 },
+                label: TextEvent::default_cc_label(c.ids.fresh()),
+            },
+        });
+
+        let perf = compile(&c);
+        let cc_events: Vec<(f64, u8, PerfMsg)> = perf
+            .events
+            .iter()
+            .filter(|e| matches!(e.msg, PerfMsg::ControlChange { .. }))
+            .map(|e| (e.time, e.channel, e.msg.clone()))
+            .collect();
+
+        assert_eq!(cc_events.len(), 1);
+        assert_eq!(
+            cc_events[0],
+            (1.0, 3, PerfMsg::ControlChange { controller: 91, value: 64 })
+        );
+    }
+
+    #[test]
+    fn control_change_targets_one_voice() {
+        let mut c = one_note_comp();
+        let track_id = *c.tracks.keys().next().unwrap();
+        let track = c.tracks.get_mut(&track_id).unwrap();
+        track.backing = TrackBacking::Vpg(VirtualPolyphonyGroup {
+            members: vec![
+                VpgMember {
+                    channel: ChannelSpec { backend: BackendId(0), midi_channel: 3 },
+                    label: "v0".into(),
+                    color: Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+                    caps: Default::default(),
+                },
+                VpgMember {
+                    channel: ChannelSpec { backend: BackendId(0), midi_channel: 5 },
+                    label: "v1".into(),
+                    color: Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+                    caps: Default::default(),
+                },
+            ],
+        });
+
+        {
+            let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+            part.voice_count = 2;
+            let voice1_id: VoiceId = c.ids.fresh();
+            part.staff.voices.insert(
+                voice1_id,
+                Voice {
+                    index: 1,
+                    elements: vec![Element::Note(Note::single(
+                        c.ids.fresh(),
+                        MusicalTime::quarters(0),
+                        MusicalDuration::quarters(1),
+                        Pitch::new(Step::E, 0, 4),
+                    ))],
+                },
+            );
+
+            // Test Some(1) targeting only the second voice (channel 5)
+            let text_id1: TextEventId = c.ids.fresh();
+            part.staff.events.push(crate::staff::StaffEvent {
+                onset: MusicalTime::quarters(0),
+                kind: StaffEventKind::RawMidi {
+                    target_voice: Some(1),
+                    msg: MidiMessage::ControlChange { controller: 91, value: 64 },
+                    label: TextEvent::default_cc_label(text_id1),
+                },
+            });
+        }
+
+        let perf = compile(&c);
+        let cc_events: Vec<(u8, PerfMsg)> = perf
+            .events
+            .iter()
+            .filter(|e| matches!(e.msg, PerfMsg::ControlChange { .. }))
+            .map(|e| (e.channel, e.msg.clone()))
+            .collect();
+
+        assert_eq!(cc_events.len(), 1);
+        assert_eq!(cc_events[0], (5, PerfMsg::ControlChange { controller: 91, value: 64 }));
+
+        // Test None targeting all voices (channels 3 and 5)
+        {
+            let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();
+            part.staff.events.clear();
+            let text_id2: TextEventId = c.ids.fresh();
+            part.staff.events.push(crate::staff::StaffEvent {
+                onset: MusicalTime::quarters(0),
+                kind: StaffEventKind::RawMidi {
+                    target_voice: None,
+                    msg: MidiMessage::ControlChange { controller: 91, value: 64 },
+                    label: TextEvent::default_cc_label(text_id2),
+                },
+            });
+        }
+
+        let perf = compile(&c);
+        let mut cc_events2: Vec<(u8, PerfMsg)> = perf
+            .events
+            .iter()
+            .filter(|e| matches!(e.msg, PerfMsg::ControlChange { .. }))
+            .map(|e| (e.channel, e.msg.clone()))
+            .collect();
+        cc_events2.sort_by_key(|(chan, _)| *chan);
+
+        assert_eq!(cc_events2.len(), 2);
+        assert_eq!(cc_events2[0], (3, PerfMsg::ControlChange { controller: 91, value: 64 }));
+        assert_eq!(cc_events2[1], (5, PerfMsg::ControlChange { controller: 91, value: 64 }));
     }
 
     #[test]

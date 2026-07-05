@@ -95,6 +95,10 @@ pub enum StaffEventKind {
     RawMidi {
         target_voice: Option<u8>,
         msg: MidiMessage,
+        /// The visible score box (only meaningful for `ControlChange`, the one msg
+        /// we give UI/compile). Its `text` is unused — display derives from the
+        /// controller name + value in the app layer.
+        label: TextEvent,
     },
     Text(TextEvent),
     /// Change the MIDI instrument for this part (or one voice) from this onset
@@ -184,6 +188,28 @@ impl TextEvent {
     /// (semi-transparent fill, light outline, leader on), matching the free
     /// text-event default. Its `text` is unused — display derives from the preset.
     pub fn default_program_label(id: TextEventId) -> Self {
+        TextEvent {
+            id,
+            text: String::new(),
+            box_dx: 1.5,
+            box_dy: -5.0,
+            font_size: 13.0,
+            bg: Color { r: 0.12, g: 0.12, b: 0.16, a: 0.85 },
+            outline: Color { r: 0.7, g: 0.7, b: 0.78, a: 1.0 },
+            text_color: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            outline_thickness: 1.0,
+            leader: true,
+            leader_points: Vec::new(),
+            leader_color: None,
+            leader_thickness: None,
+            leader_tip: LeaderTip::None,
+        }
+    }
+
+    /// The default box for a control-change annotation: a visible labeled callout
+    /// (semi-transparent fill, light outline, leader on), matching the free
+    /// text-event default. Its `text` is unused — display derives from the controller.
+    pub fn default_cc_label(id: TextEventId) -> Self {
         TextEvent {
             id,
             text: String::new(),
