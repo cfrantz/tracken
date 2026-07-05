@@ -83,6 +83,34 @@ pub fn drum_head(key: i32) -> HeadShape {
     drum(key).map(|d| d.head).unwrap_or(HeadShape::X)
 }
 
+pub fn step(key: i32, delta: i32) -> i32 {
+    let mut ordering = GM_DRUMS.to_vec();
+    ordering.sort_by(|a, b| {
+        b.y.partial_cmp(&a.y)
+            .unwrap()
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    let start_idx = if let Some(idx) = ordering.iter().position(|d| d.key as i32 == key) {
+        idx
+    } else {
+        let target_y = drum_y(key);
+        let mut best_idx = 0;
+        let mut min_diff = f32::MAX;
+        for (i, d) in ordering.iter().enumerate() {
+            let diff = (d.y - target_y).abs();
+            if diff < min_diff {
+                min_diff = diff;
+                best_idx = i;
+            }
+        }
+        best_idx
+    };
+
+    let target_idx = (start_idx as i32 + delta).max(0).min(ordering.len() as i32 - 1);
+    ordering[target_idx as usize].key as i32
+}
+
 pub const CURATED: [u8; 16] = [
     36, 38, 37, 42, 44, 46, 45, 48, 50, 49, 51, 53, 52, 56, 39, 54,
 ];
@@ -111,5 +139,50 @@ mod tests {
         assert_eq!(drum_y(127), 2.0);
         assert_eq!(drum_head(0), HeadShape::X);
         assert_eq!(drum_head(127), HeadShape::X);
+    }
+
+    #[test]
+    fn step_tests() {
+        // step(38, 1) moves snare toward higher rows
+        let next_key = step(38, 1);
+        let start_y = drum_y(38);
+        let next_y = drum_y(next_key);
+        // Snare is at y=1.5. Higher row means y <= 1.5.
+        // Let's verify that stepping forward moves towards a higher row (smaller or equal y, or if equal, next key).
+        // Since we sort by y descending, smaller y comes later. Index of 38 increases by 1, so the new element's y should be <= 1.5.
+        assert!(next_y <= start_y);
+
+        // Repeated stepping never leaves 35..=81
+        let mut k = 38;
+        for _ in 0..100 {
+            k = step(k, 1);
+            assert!((35..=81).contains(&k));
+        }
+        for _ in 0..100 {
+            k = step(k, -1);
+            assert!((35..=81).contains(&k));
+        }
+
+        // Stepping from an unmapped key lands on a mapped key
+        let landed_key = step(30, 0);
+        assert!((35..=81).contains(&landed_key));
+
+        // Stepping past both ends clamps
+        let mut ordering = GM_DRUMS.to_vec();
+        ordering.sort_by(|a, b| {
+            b.y.partial_cmp(&a.y)
+                .unwrap()
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let bottom_key = ordering.first().unwrap().key as i32;
+        let top_key = ordering.last().unwrap().key as i32;
+
+        // Step past bottom clamps
+        assert_eq!(step(bottom_key, -1), bottom_key);
+        assert_eq!(step(bottom_key, -100), bottom_key);
+
+        // Step past top clamps
+        assert_eq!(step(top_key, 1), top_key);
+        assert_eq!(step(top_key, 100), top_key);
     }
 }

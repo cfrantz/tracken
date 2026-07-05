@@ -337,18 +337,32 @@ impl App {
         self.gutter_row_menu(ui, pid);
     }
 
+    /// Display name for a track in the binding combo: channel-9 (GM
+    /// percussion) tracks get a " (drums)" hint so pitched/drum mismatches
+    /// are visible at a glance.
+    fn binding_display_name(t: &Track) -> String {
+        match &t.backing {
+            TrackBacking::Single(spec) if spec.midi_channel == 9 => format!("{} (drums)", t.name),
+            _ => t.name.clone(),
+        }
+    }
+
     /// Combo choosing the part's default-bound track — the destination note
     /// entry, audition, and the fragment transport play through.
     fn part_binding_combo(&mut self, ui: &Ui, part: PartId, width: f32) {
         let cur = self.bound_track(part);
         let label = cur
             .and_then(|tid| self.comp.tracks.get(&tid))
-            .map(|t| t.name.clone())
+            .map(Self::binding_display_name)
             .unwrap_or_else(|| "(unbound)".to_string());
         ui.set_next_item_width(width);
         if let Some(_cb) = ui.begin_combo(format!("##bind{}", part.0), &label) {
-            let tracks: Vec<(TrackId, String)> =
-                self.comp.tracks.iter().map(|(id, t)| (*id, t.name.clone())).collect();
+            let tracks: Vec<(TrackId, String)> = self
+                .comp
+                .tracks
+                .iter()
+                .map(|(id, t)| (*id, Self::binding_display_name(t)))
+                .collect();
             for (tid, tname) in tracks {
                 if ui
                     .selectable_config(format!("{tname}##bind{}x{}", part.0, tid.0))

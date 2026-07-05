@@ -417,12 +417,16 @@ impl App {
             .unwrap_or_else(|| self.default_soundfont.clone())
     }
 
-    fn active_part_is_percussion(&self) -> bool {
+    fn part_is_percussion(&self, part: PartId) -> bool {
         self.comp
             .clips
             .get(&self.clip)
-            .and_then(|c| c.parts.get(&self.active_part))
+            .and_then(|c| c.parts.get(&part))
             .map_or(false, |p| p.kind == PartKind::Percussion)
+    }
+
+    fn active_part_is_percussion(&self) -> bool {
+        self.part_is_percussion(self.active_part)
     }
 
     /// (Re)create the audio engine from the composition's SoundFont and refresh
@@ -1377,6 +1381,12 @@ impl App {
                 }
             });
             ui.separator();
+            let is_percussion = self.targets().first().map_or(false, |&nid| {
+                self.locate_note(nid).map_or(false, |(part, _, _, _)| {
+                    self.part_is_percussion(part)
+                })
+            });
+
             for (label, marking) in [
                 ("Staccato", Marking::Staccato),
                 ("Accent", Marking::Accent),
@@ -1385,25 +1395,30 @@ impl App {
                 ("Fermata", Marking::Fermata),
                 ("Trill", Marking::Trill),
             ] {
+                if label == "Trill" && is_percussion {
+                    continue;
+                }
                 let selected = self.targets_all_have_marking(marking);
                 if ui.menu_item_config(label).selected(selected).build() {
                     self.toggle_marking(marking);
                 }
             }
-            ui.separator();
-            let gliss_selected = self.targets_all_have_gliss();
-            if ui.menu_item_config("Gliss to next").selected(gliss_selected).build() {
-                self.toggle_gliss();
-            }
-            ui.separator();
-            if ui.menu_item("Pitch offset...") {
-                let cents = self.targets().first().and_then(|&nid| {
-                    self.locate_note(nid).and_then(|(_, _, _, note)| {
-                        note.pitches.first().and_then(|p| p.cents)
-                    })
-                }).unwrap_or(0);
-                self.cents_buf = cents as i32;
-                self.pending_popup = Some("cents_note".into());
+            if !is_percussion {
+                ui.separator();
+                let gliss_selected = self.targets_all_have_gliss();
+                if ui.menu_item_config("Gliss to next").selected(gliss_selected).build() {
+                    self.toggle_gliss();
+                }
+                ui.separator();
+                if ui.menu_item("Pitch offset...") {
+                    let cents = self.targets().first().and_then(|&nid| {
+                        self.locate_note(nid).and_then(|(_, _, _, note)| {
+                            note.pitches.first().and_then(|p| p.cents)
+                        })
+                    }).unwrap_or(0);
+                    self.cents_buf = cents as i32;
+                    self.pending_popup = Some("cents_note".into());
+                }
             }
         });
         ui.popup("canvasctx", || {
@@ -2271,8 +2286,16 @@ impl App {
         for nid in targets {
             if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
                 let key = self.key_at(part, note.onset);
+                let is_perc = self.part_is_percussion(part);
                 for p in note.pitches.iter_mut() {
-                    *p = spell_midi(p.midi() + semitones, key);
+                    if is_perc {
+                        *p = spell_midi(
+                            tracken_core::drums::step(p.midi(), semitones.signum()),
+                            KeySignature::default(),
+                        );
+                    } else {
+                        *p = spell_midi(p.midi() + semitones, key);
+                    }
                 }
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }
@@ -2395,8 +2418,17 @@ impl App {
             let id = note.id;
             // remove then re-insert (keeps the voice onset-sorted after a time move)
             self.history.execute(&mut self.comp, Box::new(RemoveNote { clip: self.clip, part, voice: vid, note: id }));
+            let is_perc = self.part_is_percussion(part);
             for p in note.pitches.iter_mut() {
-                *p = transpose_diatonic(*p, steps);
+                if is_perc {
+                    let mut current_midi = p.midi();
+                    for _ in 0..steps.abs() {
+                        current_midi = tracken_core::drums::step(current_midi, steps.signum());
+                    }
+                    *p = spell_midi(current_midi, KeySignature::default());
+                } else {
+                    *p = transpose_diatonic(*p, steps);
+                }
             }
             let onset = MusicalTime(note.onset.0 + dq_rat);
             note.onset = if onset < MusicalTime::ZERO { MusicalTime::ZERO } else { onset };
