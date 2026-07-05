@@ -89,6 +89,21 @@ const HOME_ROW: [(Key, i32); 12] = [
     (Key::M, 11),
 ];
 
+const DRUM_KEYS: [(Key, u8); 12] = [
+    (Key::Z, 36),
+    (Key::X, 38),
+    (Key::C, 42),
+    (Key::V, 46),
+    (Key::B, 44),
+    (Key::N, 45),
+    (Key::M, 48),
+    (Key::S, 37),
+    (Key::D, 50),
+    (Key::G, 49),
+    (Key::H, 51),
+    (Key::J, 53),
+];
+
 struct AuditionNote {
     channel: u8,
     key: u8,
@@ -294,6 +309,7 @@ pub struct App {
     chord_onset: Option<MusicalTime>,
     chord_single_note: Option<NoteId>,
     chord_any: bool,
+    active_drum: u8,
 
     // custom-meter popup state; `pending_popup` defers `open_popup` to the
     // window scope where the popup is declared (imgui popup ids are hashed
@@ -374,6 +390,7 @@ impl App {
             chord_onset: None,
             chord_single_note: None,
             chord_any: false,
+            active_drum: 38,
             custom_meter_num: 4,
             custom_meter_den: 4,
             technique_buf: String::new(),
@@ -398,6 +415,14 @@ impl App {
             })
             .next()
             .unwrap_or_else(|| self.default_soundfont.clone())
+    }
+
+    fn active_part_is_percussion(&self) -> bool {
+        self.comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&self.active_part))
+            .map_or(false, |p| p.kind == PartKind::Percussion)
     }
 
     /// (Re)create the audio engine from the composition's SoundFont and refresh
@@ -962,15 +987,17 @@ impl App {
                 self.active_voice = idx;
             }
         }
-        ui.same_line();
-        ui.text(format!("  Oct {}", self.base_octave));
-        ui.same_line();
-        if ui.button("-") {
-            self.base_octave = (self.base_octave - 1).max(0);
-        }
-        ui.same_line();
-        if ui.button("+") {
-            self.base_octave = (self.base_octave + 1).min(8);
+        if !self.active_part_is_percussion() {
+            ui.same_line();
+            ui.text(format!("  Oct {}", self.base_octave));
+            ui.same_line();
+            if ui.button("-") {
+                self.base_octave = (self.base_octave - 1).max(0);
+            }
+            ui.same_line();
+            if ui.button("+") {
+                self.base_octave = (self.base_octave + 1).min(8);
+            }
         }
         ui.same_line();
         if ui.button("Tie") {
@@ -1038,6 +1065,51 @@ impl App {
 
         ui.same_line();
         ui.text_disabled(format!("cursor {:.2}q", self.cursor.as_quarters_f64()));
+
+        if self.active_part_is_percussion() {
+            ui.separator();
+            ui.text("Drums:");
+            let labels = [
+                "Kick", "Snare", "Stick", "CHH", "PHH", "OHH", "TomL", "TomM", "TomH", "Crash",
+                "Ride", "Bell", "China", "Cow", "Clap", "Tamb",
+            ];
+            // Wrap buttons that would run past the window edge (the palette is
+            // wider than a narrow portrait window).
+            let visible_x2 = ui.window_pos()[0] + ui.window_content_region_max()[0];
+            let style = ui.clone_style();
+            for (i, &key) in tracken_core::drums::CURATED.iter().enumerate() {
+                let label = labels.get(i).copied().unwrap_or("");
+                let bw = ui.calc_text_size(label)[0] + 2.0 * style.frame_padding[0];
+                if i == 0 || ui.item_rect_max()[0] + style.item_spacing[0] + bw < visible_x2 {
+                    ui.same_line();
+                }
+                let clicked = selected_button(ui, format!("{label}##drum{key}"), self.active_drum == key);
+                if let Some(drum_def) = tracken_core::drums::drum(key as i32) {
+                    if ui.is_item_hovered() {
+                        ui.tooltip_text(drum_def.name);
+                    }
+                }
+                if clicked {
+                    self.active_drum = key;
+                    self.history.begin("input");
+                    self.selection.clear();
+                    let audition = self.add_drum_note(self.cursor, key);
+                    if self.history.in_transaction() {
+                        self.ensure_clip_length();
+                        self.history.commit();
+                    }
+                    if let Some(a) = audition {
+                        self.cursor = self.cursor + self.effective_duration();
+                        self.recompute();
+                        if let Some(e) = &mut self.engine {
+                            e.send_live(a.channel, PerfMsg::Program { bank: a.bank, program: a.program });
+                            e.send_live(a.channel, PerfMsg::NoteOn { key: a.key, velocity: 90 });
+                            e.send_live(a.channel, PerfMsg::NoteOff { key: a.key });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Instrument bound to the active part (via the clip's default binding).
@@ -1564,37 +1636,67 @@ impl App {
             self.toggle_tie();
         }
 
-        let oct = if shift {
-            12
-        } else if alt {
-            -12
-        } else {
-            0
-        };
-        for (key, semi) in HOME_ROW {
-            if ui.is_key_pressed_no_repeat(key) {
-                if self.held.is_empty() {
-                    self.history.begin("input");
-                    self.chord_onset = Some(self.cursor);
-                    self.chord_single_note = None;
-                    self.chord_any = false;
-                    self.selection.clear();
-                }
-                let onset = self.chord_onset.unwrap_or(self.cursor);
-                let pitch = self.pitch_for(semi + oct);
-                if let Some(a) = self.add_chord_note(onset, pitch) {
-                    self.chord_any = true;
-                    if let Some(e) = &mut self.engine {
-                        e.send_live(a.channel, PerfMsg::Program { bank: a.bank, program: a.program });
-                        e.send_live(a.channel, PerfMsg::NoteOn { key: a.key, velocity: 90 });
+        if self.active_part_is_percussion() {
+            for (key, drum_key) in DRUM_KEYS {
+                if ui.is_key_pressed_no_repeat(key) {
+                    if self.held.is_empty() {
+                        self.history.begin("input");
+                        self.chord_onset = Some(self.cursor);
+                        self.chord_single_note = None;
+                        self.chord_any = false;
+                        self.selection.clear();
                     }
-                    self.held.insert(semi, (a.channel, a.key));
+                    let onset = self.chord_onset.unwrap_or(self.cursor);
+                    if let Some(a) = self.add_drum_note(onset, drum_key) {
+                        self.chord_any = true;
+                        if let Some(e) = &mut self.engine {
+                            e.send_live(a.channel, PerfMsg::Program { bank: a.bank, program: a.program });
+                            e.send_live(a.channel, PerfMsg::NoteOn { key: a.key, velocity: 90 });
+                        }
+                        self.held.insert(drum_key as i32, (a.channel, a.key));
+                    }
+                }
+                if ui.is_key_released(key) {
+                    if let Some((ch, k)) = self.held.remove(&(drum_key as i32)) {
+                        if let Some(e) = &mut self.engine {
+                            e.send_live(ch, PerfMsg::NoteOff { key: k });
+                        }
+                    }
                 }
             }
-            if ui.is_key_released(key) {
-                if let Some((ch, k)) = self.held.remove(&semi) {
-                    if let Some(e) = &mut self.engine {
-                        e.send_live(ch, PerfMsg::NoteOff { key: k });
+        } else {
+            let oct = if shift {
+                12
+            } else if alt {
+                -12
+            } else {
+                0
+            };
+            for (key, semi) in HOME_ROW {
+                if ui.is_key_pressed_no_repeat(key) {
+                    if self.held.is_empty() {
+                        self.history.begin("input");
+                        self.chord_onset = Some(self.cursor);
+                        self.chord_single_note = None;
+                        self.chord_any = false;
+                        self.selection.clear();
+                    }
+                    let onset = self.chord_onset.unwrap_or(self.cursor);
+                    let pitch = self.pitch_for(semi + oct);
+                    if let Some(a) = self.add_chord_note(onset, pitch) {
+                        self.chord_any = true;
+                        if let Some(e) = &mut self.engine {
+                            e.send_live(a.channel, PerfMsg::Program { bank: a.bank, program: a.program });
+                            e.send_live(a.channel, PerfMsg::NoteOn { key: a.key, velocity: 90 });
+                        }
+                        self.held.insert(semi, (a.channel, a.key));
+                    }
+                }
+                if ui.is_key_released(key) {
+                    if let Some((ch, k)) = self.held.remove(&semi) {
+                        if let Some(e) = &mut self.engine {
+                            e.send_live(ch, PerfMsg::NoteOff { key: k });
+                        }
                     }
                 }
             }
@@ -2023,6 +2125,57 @@ impl App {
         }
         self.ensure_clip_length(); // grow the staff as soon as entry passes the end
         self.status = format!("note {:?}{}", pitch.step, pitch.octave);
+        self.recompute();
+        audition
+    }
+
+    fn add_drum_note(&mut self, onset: MusicalTime, key: u8) -> Option<AuditionNote> {
+        let part = self.active_part;
+        let track_id = self.bound_track(part)?;
+        let vidx = tracken_core::drums::drum(key as i32).map(|d| d.voice).unwrap_or(0);
+        let vid = match self.voice_id_for_index(vidx) {
+            Some(v) => v,
+            None => {
+                let id: VoiceId = self.comp.ids.fresh();
+                self.history.execute(
+                    &mut self.comp,
+                    Box::new(AddVoice { clip: self.clip, part, id, value: Voice::new(vidx) }),
+                );
+                id
+            }
+        };
+        let pitch = spell_midi(key as i32, KeySignature::default());
+        let audition = self.audition_for(track_id, vidx, pitch);
+
+        let existing_nid = {
+            let v = self.comp.clips.get(&self.clip)?.parts.get(&part)?.staff.voices.get(&vid)?;
+            v.elements.iter().find_map(|e| match e {
+                Element::Note(n) if n.onset == onset => Some(n.id),
+                _ => None,
+            })
+        };
+
+        if let Some(nid) = existing_nid {
+            if let Some(mut note) = self.note_clone(part, vid, nid) {
+                if !note.pitches.iter().any(|p| p.midi() == pitch.midi()) {
+                    note.pitches.push(pitch);
+                    self.history.execute(
+                        &mut self.comp,
+                        Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }),
+                    );
+                }
+            }
+        } else {
+            let id: NoteId = self.comp.ids.fresh();
+            let note = Note::single(id, onset, self.effective_duration(), pitch);
+            let at = self.sorted_at(part, vid, onset);
+            self.history.execute(
+                &mut self.comp,
+                Box::new(InsertNote { clip: self.clip, part, voice: vid, at, note }),
+            );
+        }
+        self.ensure_clip_length();
+        self.status = format!("drum {}", tracken_core::drums::drum(key as i32).map(|d| d.name).unwrap_or(""));
         self.recompute();
         audition
     }
