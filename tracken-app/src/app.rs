@@ -238,6 +238,7 @@ pub struct App {
     leland: imgui::FontId,
     space: f32,
     h_spacing: f32,
+    arr_h_spacing: f32,
     palette: VoicePalette,
     engine: Option<Engine>,
     /// Fallback .sf2 when the composition names no backend (also File > New's).
@@ -326,6 +327,7 @@ impl App {
             leland,
             space,
             h_spacing: 1.0,
+            arr_h_spacing: 1.0,
             palette: VoicePalette::default_palette(),
             engine: None,
             default_soundfont: soundfont.to_path_buf(),
@@ -494,6 +496,11 @@ impl App {
                         if active { fa::ICON_PLAY } else { fa::ICON_STOP }
                     ));
                 }
+                ui.same_line();
+                ui.text("Spacing:");
+                ui.same_line();
+                ui.set_next_item_width(100.0);
+                ui.slider("##arr_hspace", 0.5, 3.0, &mut self.arr_h_spacing);
                 ui.same_line();
                 ui.text_disabled("drag: x=time, y=remap track  |  right-click: transpose/delete");
                 ui.separator();
@@ -3658,7 +3665,7 @@ impl App {
         self.arr_playhead_x = None;
         let tracks: Vec<TrackId> = self.comp.tracks.keys().copied().collect();
         let names: Vec<String> = self.comp.tracks.values().map(|t| t.name.clone()).collect();
-        let (beat_px, lane_h, gutter) = (ARR_BEAT_PX, ARR_LANE_H, ARR_GUTTER);
+        let (beat_px, lane_h, gutter) = (ARR_BEAT_PX * self.arr_h_spacing, ARR_LANE_H, ARR_GUTTER);
         let origin = ui.cursor_screen_pos();
         let gx = origin[0];
         let top = origin[1] + ARR_RULER_H;
@@ -3671,14 +3678,14 @@ impl App {
             .values()
             .filter_map(|pl| self.comp.clips.get(&pl.clip).map(|c| pl.start.as_quarters_f64() + c.length.as_quarters_f64()))
             .fold(16.0_f64, f64::max) as f32;
-        let content_w = gutter + (total_beats + 4.0) * beat_px;
+        let bars = (total_beats / 4.0).ceil() as i32 + 1;
+        let content_w = gutter + (bars as f32 * 4.0) * beat_px;
 
         let grid = [0.5, 0.5, 0.56, 0.25];
         let lane_col = [0.6, 0.6, 0.66, 0.5];
         let txt = [0.85, 0.85, 0.9, 1.0];
 
         let dl = ui.get_window_draw_list();
-        let bars = (total_beats / 4.0).ceil() as i32 + 1;
         for b in 0..=bars {
             let x = gx + gutter + b as f32 * 4.0 * beat_px;
             dl.add_line([x, top], [x, top + lanes_h], grid).build();
@@ -3762,7 +3769,7 @@ impl App {
                 let step = self.grid.as_quarters_f64();
                 self.seek_composition_q((beats / step).round() * step);
             } else {
-                match self.arr_hit(mp, gx, top, &tracks) {
+                match self.arr_hit(mp, gx, top, beat_px, &tracks) {
                     Some((pid, part)) => {
                         self.arr_selection = Some(pid);
                         let orig = self.comp.arrangement.placements.get(&pid).map(|p| p.start).unwrap_or(MusicalTime::ZERO);
@@ -3785,7 +3792,7 @@ impl App {
                 let (dx, dy) = (d.cur[0] - d.press[0], d.cur[1] - d.press[1]);
                 if dx.abs() > 3.0 || dy.abs() > 3.0 {
                     let step = self.grid.as_quarters_f64();
-                    let snapped = ((dx / ARR_BEAT_PX) as f64 / step).round() * step;
+                    let snapped = ((dx / beat_px) as f64 / step).round() * step;
                     let new_q = (d.orig_start.as_quarters_f64() + snapped).max(0.0);
                     let new_start = MusicalTime::frac((new_q * 5040.0).round() as i64, 5040);
                     let start_changed = new_start != d.orig_start;
@@ -3812,7 +3819,7 @@ impl App {
 
         // Right-click a placement: select it and open transpose/delete menu.
         if ui.is_item_clicked_with_button(imgui::MouseButton::Right) {
-            if let Some((pid, _)) = self.arr_hit(mp, gx, top, &tracks) {
+            if let Some((pid, _)) = self.arr_hit(mp, gx, top, beat_px, &tracks) {
                 self.arr_selection = Some(pid);
                 ui.open_popup("arrctx");
             }
@@ -3841,15 +3848,15 @@ impl App {
         });
     }
 
-    fn arr_hit(&self, mp: [f32; 2], gx: f32, top: f32, tracks: &[TrackId]) -> Option<(PlacementId, PartId)> {
+    fn arr_hit(&self, mp: [f32; 2], gx: f32, top: f32, beat_px: f32, tracks: &[TrackId]) -> Option<(PlacementId, PartId)> {
         for (pid, pl) in &self.comp.arrangement.placements {
             let Some(clip) = self.comp.clips.get(&pl.clip) else { continue };
             let len_beats = clip.length.as_quarters_f64() as f32;
             let sb = pl.start.as_quarters_f64() as f32;
             for bnd in &pl.bindings {
                 let Some(lane) = tracks.iter().position(|t| *t == bnd.track) else { continue };
-                let x0 = gx + ARR_GUTTER + sb * ARR_BEAT_PX;
-                let x1 = x0 + len_beats * ARR_BEAT_PX;
+                let x0 = gx + ARR_GUTTER + sb * beat_px;
+                let x1 = x0 + len_beats * beat_px;
                 let y0 = top + lane as f32 * ARR_LANE_H + 2.0;
                 let y1 = top + (lane as f32 + 1.0) * ARR_LANE_H - 2.0;
                 if mp[0] >= x0 && mp[0] <= x1 && mp[1] >= y0 && mp[1] <= y1 {
