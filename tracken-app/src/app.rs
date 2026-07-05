@@ -2781,6 +2781,31 @@ impl App {
         self.recompute();
     }
 
+    /// Commit new instrument/target for a program change (one undo entry),
+    /// keeping its label box. Triggers `recompute` so the sound updates.
+    fn set_program_change(&mut self, id: TextEventId, target_voice: Option<u8>, bank: u16, program: u8) {
+        let Some((TeOwner::ProgramChange { part, at }, _)) = self.find_text_event(id) else { return };
+        let Some(ev) = self
+            .comp
+            .clips
+            .get(&self.clip)
+            .and_then(|c| c.parts.get(&part))
+            .and_then(|p| p.staff.events.get(at))
+            .cloned()
+        else {
+            return;
+        };
+        let StaffEventKind::ProgramChange { label, .. } = ev.kind else { return };
+        let value = StaffEvent {
+            onset: ev.onset,
+            kind: StaffEventKind::ProgramChange { target_voice, bank, program, label },
+        };
+        self.history.begin("Program change");
+        self.history.execute(&mut self.comp, Box::new(SetStaffEvent { clip: self.clip, part, at, value }));
+        self.history.commit();
+        self.recompute();
+    }
+
     /// Commit a dragged box offset (one undo entry per drag).
     fn commit_text_event_offset(&mut self, id: TextEventId, dx: f32, dy: f32) {
         self.edit_text_event(id, "Move text event", move |te| {
@@ -2830,6 +2855,38 @@ impl App {
                 }
                 _ => None,
             };
+            // A program change shows an instrument (preset) picker + a target-voice
+            // selector instead of a text field. Read its current data + the part's
+            // voice indices for the combo.
+            let program_owner: Option<(u16, u8, Option<u8>)> = match self.find_text_event(id) {
+                Some((TeOwner::ProgramChange { part, at }, _)) => self
+                    .comp
+                    .clips
+                    .get(&self.clip)
+                    .and_then(|c| c.parts.get(&part))
+                    .and_then(|p| p.staff.events.get(at))
+                    .and_then(|ev| match &ev.kind {
+                        StaffEventKind::ProgramChange { bank, program, target_voice, .. } => {
+                            Some((*bank, *program, *target_voice))
+                        }
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            let program_voices: Vec<u8> = match (program_owner, self.find_text_event(id)) {
+                (Some(_), Some((TeOwner::ProgramChange { part, .. }, _))) => self
+                    .comp
+                    .clips
+                    .get(&self.clip)
+                    .and_then(|c| c.parts.get(&part))
+                    .map(|p| {
+                        let mut v: Vec<u8> = p.staff.voices.values().map(|v| v.index).collect();
+                        v.sort_unstable();
+                        v
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
 
             // Take the buffer out to edit locally (avoids a borrow clash with the
             // commit calls, which need &mut self).
@@ -2842,6 +2899,8 @@ impl App {
             let mut delete = false;
             // Some(new opt cents) once a cents edit is committed this frame.
             let mut cents_change: Option<Option<i16>> = None;
+            // Some((target_voice, bank, program)) once a program-change edit commits.
+            let mut program_change: Option<(Option<u8>, u16, u8)> = None;
 
             if let Some((_, cur_cents)) = cents_owner {
                 ui.text("Pitch offset (cents)");
@@ -2854,6 +2913,42 @@ impl App {
                 }
                 ui.same_line();
                 ui.text_disabled("(box text is derived; 0 removes it)");
+            } else if let Some((bank, program, target_voice)) = program_owner {
+                // Instrument (SoundFont preset) picker — box text derives from it.
+                ui.set_next_item_width(220.0);
+                if self.presets.is_empty() {
+                    let mut bp = [bank as i32, program as i32];
+                    ui.input_int2("Instrument (bank:prog)", &mut bp).build();
+                    if ui.is_item_deactivated_after_edit() {
+                        program_change =
+                            Some((target_voice, bp[0].clamp(0, 16383) as u16, bp[1].clamp(0, 127) as u8));
+                    }
+                } else if let Some(_cb) = ui.begin_combo("Instrument", self.preset_name(bank, program)) {
+                    let presets = self.presets.clone();
+                    for p in &presets {
+                        let sel = p.bank == bank && p.program == program;
+                        let label = format!("{:03}:{:03} {}", p.bank, p.program, p.name);
+                        if ui.selectable_config(label).selected(sel).build() {
+                            program_change = Some((target_voice, p.bank, p.program));
+                        }
+                    }
+                }
+                // Target voice: all voices of the part, or one (VPG member).
+                let cur_tv = match target_voice {
+                    None => "All voices".to_string(),
+                    Some(v) => format!("Voice {v}"),
+                };
+                ui.set_next_item_width(160.0);
+                if let Some(_cb) = ui.begin_combo("Target", &cur_tv) {
+                    if ui.selectable_config("All voices").selected(target_voice.is_none()).build() {
+                        program_change = Some((None, bank, program));
+                    }
+                    for vi in &program_voices {
+                        if ui.selectable_config(format!("Voice {vi}")).selected(target_voice == Some(*vi)).build() {
+                            program_change = Some((Some(*vi), bank, program));
+                        }
+                    }
+                }
             } else {
                 ui.text("Text");
                 ui.input_text_multiline("##te_text", &mut edit.text, [0.0, 60.0]).build();
@@ -2953,6 +3048,9 @@ impl App {
                     self.selected_text_event = None;
                     self.te_edit = None;
                 }
+            }
+            if let Some((tv, bank, program)) = program_change {
+                self.set_program_change(id, tv, bank, program);
             }
             if delete {
                 self.delete_text_event(id);
