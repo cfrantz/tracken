@@ -137,6 +137,19 @@ pub struct TextEvent {
     /// Leader thickness; `None` uses `outline_thickness`.
     #[serde(default)]
     pub leader_thickness: Option<f32>,
+    /// Decoration drawn at the leader endpoint (tip).
+    #[serde(default)]
+    pub leader_tip: LeaderTip,
+}
+
+/// The marker drawn at a leader's endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LeaderTip {
+    #[default]
+    None,
+    Square,
+    Circle,
+    Arrow,
 }
 
 fn default_text_color() -> Color {
@@ -163,6 +176,7 @@ impl TextEvent {
             leader_points: Vec::new(),
             leader_color: None,
             leader_thickness: None,
+            leader_tip: LeaderTip::None,
         }
     }
 
@@ -184,6 +198,7 @@ impl TextEvent {
             leader_points: Vec::new(),
             leader_color: None,
             leader_thickness: None,
+            leader_tip: LeaderTip::None,
         }
     }
 }

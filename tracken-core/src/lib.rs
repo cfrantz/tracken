@@ -43,7 +43,7 @@ pub use note::{Dynamic, Element, Marking, Note, Rest};
 pub use smufl::Glyph;
 pub use occupancy::{assign, Block, BlockKind, VoiceAssignment};
 pub use pitch::{spell_midi, Pitch, Step};
-pub use staff::{Clef, KeySignature, MidiMessage, Staff, StaffEvent, StaffEventKind, Voice, TextEvent};
+pub use staff::{Clef, KeySignature, LeaderTip, MidiMessage, Staff, StaffEvent, StaffEventKind, Voice, TextEvent};
 pub use tempo::{TempoCurve, TempoMap, TempoPoint};
 pub use timing::{MusicalDuration, MusicalTime, Ppq};
 pub use track::{

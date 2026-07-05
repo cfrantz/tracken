@@ -2355,6 +2355,7 @@ impl App {
             leader_points: vec![[0.0, 0.0]],
             leader_color: None,
             leader_thickness: None,
+            leader_tip: LeaderTip::None,
         };
 
         self.history.begin("Add text event");
@@ -2505,6 +2506,31 @@ impl App {
                 for p in &pts {
                     dl.add_line(prev, *p, leader_color).thickness(leader_thick).build();
                     prev = *p;
+                }
+                // Endpoint decoration (tip), pointing along the last segment.
+                // Sized to match the ~6px selection handle.
+                let tip = *pts.last().unwrap();
+                let before = if pts.len() >= 2 { pts[pts.len() - 2] } else { attach };
+                match disp.leader_tip {
+                    LeaderTip::None => {}
+                    LeaderTip::Square => {
+                        dl.add_rect([tip[0] - 3.0, tip[1] - 3.0], [tip[0] + 3.0, tip[1] + 3.0], leader_color)
+                            .filled(true)
+                            .build();
+                    }
+                    LeaderTip::Circle => {
+                        dl.add_circle(tip, 3.5, leader_color).filled(true).build();
+                    }
+                    LeaderTip::Arrow => {
+                        let (dx, dy) = (tip[0] - before[0], tip[1] - before[1]);
+                        let len = (dx * dx + dy * dy).sqrt().max(0.001);
+                        let (ux, uy) = (dx / len, dy / len); // unit along the leader
+                        let (px, py) = (-uy, ux); // perpendicular
+                        let base = [tip[0] - ux * 7.0, tip[1] - uy * 7.0];
+                        let b1 = [base[0] + px * 4.0, base[1] + py * 4.0];
+                        let b2 = [base[0] - px * 4.0, base[1] - py * 4.0];
+                        dl.add_triangle(tip, b1, b2, leader_color).filled(true).build();
+                    }
                 }
                 // Draggable handles at each vertex, only when selected.
                 if self.selected_text_event == Some(te.id) {
@@ -2948,6 +2974,7 @@ impl App {
             te.leader = e.leader;
             te.leader_color = e.leader_color;
             te.leader_thickness = e.leader_thickness;
+            te.leader_tip = e.leader_tip;
         });
     }
 
@@ -3159,6 +3186,22 @@ impl App {
                     }
                     if ui.is_item_deactivated_after_edit() {
                         commit = true;
+                    }
+                }
+                // Endpoint tip decoration.
+                let tip_label = |t: LeaderTip| match t {
+                    LeaderTip::None => "None",
+                    LeaderTip::Square => "Square",
+                    LeaderTip::Circle => "Circle",
+                    LeaderTip::Arrow => "Arrow",
+                };
+                ui.set_next_item_width(120.0);
+                if let Some(_c) = ui.begin_combo("Endpoint tip", tip_label(edit.leader_tip)) {
+                    for t in [LeaderTip::None, LeaderTip::Square, LeaderTip::Circle, LeaderTip::Arrow] {
+                        if ui.selectable_config(tip_label(t)).selected(edit.leader_tip == t).build() {
+                            edit.leader_tip = t;
+                            commit = true;
+                        }
                     }
                 }
             }

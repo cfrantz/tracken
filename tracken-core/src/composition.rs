@@ -188,6 +188,7 @@ mod tests {
             leader_points: vec![[0.0, 0.0]],
             leader_color: None,
             leader_thickness: None,
+            leader_tip: crate::staff::LeaderTip::None,
         };
         let staff = Staff {
             clef: Clef::Treble,
