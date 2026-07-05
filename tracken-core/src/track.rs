@@ -11,6 +11,10 @@ pub struct Track {
     pub backing: TrackBacking,
     #[serde(default)]
     pub state: TrackState,
+    /// Notation color for non-VPG tracks. `None` falls back to the default
+    /// palette; ignored for VPG tracks (whose members carry per-voice colors).
+    #[serde(default)]
+    pub color: Option<Color>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

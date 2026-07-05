@@ -24,6 +24,56 @@ impl App {
         self.recompute();
     }
 
+    /// A color swatch that opens a shared picker popup (free-form HSV over a row
+    /// of the default-palette presets). Returns a newly committed rgb — from the
+    /// picker on release, or a preset click — else `None`. `key` selects this
+    /// widget's slot in the cross-frame edit buffer (a VPG member index, or
+    /// `usize::MAX` for a track-level color) so a live drag doesn't snap back.
+    fn color_swatch(
+        &mut self,
+        ui: &Ui,
+        tid: TrackId,
+        id: &str,
+        key: usize,
+        current: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        if ui.color_button(format!("##sw_{id}"), [current[0], current[1], current[2], 1.0]) {
+            ui.open_popup(id);
+        }
+        let mut out = None;
+        if let Some(_pop) = ui.begin_popup(id) {
+            // resume an in-progress drag; else start from the current color
+            let mut col = match self.color_edit {
+                Some((t, k, buf)) if t == tid && k == key => buf,
+                _ => current,
+            };
+            // buffer while dragging, commit on release
+            ui.color_picker3_config(format!("##pick_{id}"), &mut col).build();
+            if ui.is_item_active() {
+                self.color_edit = Some((tid, key, col));
+            } else if ui.is_item_deactivated_after_edit() {
+                out = Some(col);
+                self.color_edit = None;
+            }
+            ui.separator();
+            // preset swatches (the default Hue Circle palette)
+            for (pi, c) in VoicePalette::default_palette().0.iter().enumerate() {
+                if pi % 10 != 0 {
+                    ui.same_line();
+                }
+                if ui.color_button(format!("##pal_{id}_{pi}"), *c) {
+                    out = Some([c[0], c[1], c[2]]);
+                    self.color_edit = None;
+                    ui.close_current_popup();
+                }
+            }
+        } else if matches!(self.color_edit, Some((t, k, _)) if t == tid && k == key) {
+            // popup closed without committing; drop the stale buffer
+            self.color_edit = None;
+        }
+        out
+    }
+
     fn exec_set_instrument(&mut self, id: InstrumentId, value: Instrument) {
         self.history.execute(&mut self.comp, Box::new(SetInstrument { id, value }));
         self.recompute();
@@ -197,52 +247,40 @@ impl App {
                     });
                     self.exec_set_track(tid, t);
                 }
+
+                // notation color (None = default palette; shown as its voice-0 hue)
+                ui.text("Color:");
+                ui.same_line();
+                let effective = track.color.unwrap_or_else(|| {
+                    let c = VoicePalette::default_palette().0[0];
+                    Color::rgb(c[0], c[1], c[2])
+                });
+                let cur = [effective.r, effective.g, effective.b];
+                if let Some(rgb) = self.color_swatch(ui, tid, "trackcolpop", usize::MAX, cur) {
+                    let mut t = track.clone();
+                    t.color = Some(Color::rgb(rgb[0], rgb[1], rgb[2]));
+                    self.exec_set_track(tid, t);
+                }
+                if track.color.is_some() {
+                    ui.same_line();
+                    if ui.small_button("Reset##trackcol") {
+                        let mut t = track.clone();
+                        t.color = None;
+                        self.exec_set_track(tid, t);
+                    }
+                }
             }
             TrackBacking::Vpg(vpg) => {
                 ui.text_disabled("members (voice = color = channel):");
                 for (i, m) in vpg.members.iter().enumerate() {
-                    // color swatch → click opens a picker popup (HSV + preset row)
+                    // color swatch → picker popup (member = voice = color)
                     let stored = [m.color.r, m.color.g, m.color.b];
-                    if ui.color_button(format!("##col{i}"), [stored[0], stored[1], stored[2], 1.0]) {
-                        ui.open_popup(format!("colorpop{i}"));
-                    }
-                    if let Some(_pop) = ui.begin_popup(format!("colorpop{i}")) {
-                        // resume any in-progress drag; else start from the stored color
-                        let mut col = match self.color_edit {
-                            Some((t, mi, buf)) if t == tid && mi == i => buf,
-                            _ => stored,
-                        };
-                        // free-form HSV/RGB picker; buffer while dragging, commit on release
-                        ui.color_picker3_config(format!("##pick{i}"), &mut col).build();
-                        if ui.is_item_active() {
-                            self.color_edit = Some((tid, i, col));
-                        } else if ui.is_item_deactivated_after_edit() {
-                            let mut t = track.clone();
-                            if let TrackBacking::Vpg(v) = &mut t.backing {
-                                v.members[i].color = Color::rgb(col[0], col[1], col[2]);
-                            }
-                            self.exec_set_track(tid, t);
-                            self.color_edit = None;
+                    if let Some(rgb) = self.color_swatch(ui, tid, &format!("colorpop{i}"), i, stored) {
+                        let mut t = track.clone();
+                        if let TrackBacking::Vpg(v) = &mut t.backing {
+                            v.members[i].color = Color::rgb(rgb[0], rgb[1], rgb[2]);
                         }
-                        ui.separator();
-                        // preset swatches (the default Hue Circle palette)
-                        for (pi, c) in VoicePalette::default_palette().0.iter().enumerate() {
-                            if pi % 10 != 0 {
-                                ui.same_line();
-                            }
-                            if ui.color_button(format!("##pal{i}_{pi}"), *c) {
-                                let mut t = track.clone();
-                                if let TrackBacking::Vpg(v) = &mut t.backing {
-                                    v.members[i].color = Color::rgb(c[0], c[1], c[2]);
-                                }
-                                self.exec_set_track(tid, t);
-                                self.color_edit = None;
-                                ui.close_current_popup();
-                            }
-                        }
-                    } else if matches!(self.color_edit, Some((t, mi, _)) if t == tid && mi == i) {
-                        // popup closed without committing; drop the stale buffer
-                        self.color_edit = None;
+                        self.exec_set_track(tid, t);
                     }
                     ui.same_line();
                     let mut label = m.label.clone();
@@ -328,6 +366,7 @@ impl App {
                 midi_channel: self.next_free_channel(),
             }),
             state: Default::default(),
+            color: None,
         };
         let id: TrackId = self.comp.ids.fresh();
         let at = self.comp.tracks.len();
@@ -560,10 +599,14 @@ impl App {
                     .iter()
                     .find(|db| db.part == *pid)
                     .and_then(|db| self.comp.tracks.get(&db.track));
-                match track.map(|t| &t.backing) {
-                    Some(TrackBacking::Vpg(v)) if !v.members.is_empty() => VoicePalette(
-                        v.members.iter().map(|m| [m.color.r, m.color.g, m.color.b, m.color.a]).collect(),
-                    ),
+                match track {
+                    Some(Track { backing: TrackBacking::Vpg(v), .. }) if !v.members.is_empty() => {
+                        VoicePalette(
+                            v.members.iter().map(|m| [m.color.r, m.color.g, m.color.b, m.color.a]).collect(),
+                        )
+                    }
+                    // non-VPG track with an explicit color: paint every voice with it
+                    Some(Track { color: Some(c), .. }) => VoicePalette(vec![[c.r, c.g, c.b, c.a]]),
                     _ => VoicePalette::default_palette(),
                 }
             })

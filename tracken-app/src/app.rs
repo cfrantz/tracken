@@ -832,6 +832,8 @@ impl App {
             ("quarter", MusicalDuration::quarters(1)),
             ("eighth", MusicalDuration::frac(1, 2)),
             ("16th", MusicalDuration::frac(1, 4)),
+            ("32nd", MusicalDuration::frac(1, 8)),
+            ("64th", MusicalDuration::frac(1, 16)),
         ] {
             ui.same_line();
             if selected_button(ui, label, self.duration == dur) {
@@ -846,32 +848,25 @@ impl App {
         }
 
         ui.same_line();
-        if selected_button(ui, "3", self.tuplet == Some((3, 2))) {
-            if self.tuplet == Some((3, 2)) {
-                self.set_tuplet(None);
-            } else {
-                self.set_tuplet(Some((3, 2)));
-            }
-        }
+        ui.text("Tuplet:");
         ui.same_line();
-        if selected_button(ui, "5", self.tuplet == Some((5, 4))) {
-            if self.tuplet == Some((5, 4)) {
+        let tup_preview = match self.tuplet {
+            None => "None".to_string(),
+            Some((n, m)) => format!("{n}:{m}"),
+        };
+        ui.set_next_item_width(ui.calc_text_size("Custom…")[0] + ui.frame_height() * 2.0);
+        if let Some(_c) = ui.begin_combo("##tupsel", &tup_preview) {
+            if ui.selectable_config("None").selected(self.tuplet.is_none()).build() {
                 self.set_tuplet(None);
-            } else {
-                self.set_tuplet(Some((5, 4)));
             }
-        }
-        ui.same_line();
-        if selected_button(ui, "7", self.tuplet == Some((7, 4))) {
-            if self.tuplet == Some((7, 4)) {
-                self.set_tuplet(None);
-            } else {
-                self.set_tuplet(Some((7, 4)));
+            for (n, m) in [(3u32, 2u32), (5, 4), (7, 4)] {
+                if ui.selectable_config(format!("{n}:{m}")).selected(self.tuplet == Some((n, m))).build() {
+                    self.set_tuplet(Some((n, m)));
+                }
             }
-        }
-        ui.same_line();
-        if ui.button("n:m") {
-            self.pending_popup = Some("custom_tuplet".into());
+            if ui.selectable_config("Custom…").build() {
+                self.pending_popup = Some("custom_tuplet".into());
+            }
         }
 
         if self.pending_popup.as_deref() == Some("custom_tuplet") {
@@ -942,7 +937,8 @@ impl App {
         ui.text("Voice:");
         for idx in self.voice_indices() {
             ui.same_line();
-            if selected_button(ui, format!("V{idx}"), self.active_voice == idx) {
+            let col = self.voice_color(idx);
+            if voice_button(ui, format!("V{idx}"), col, self.active_voice == idx) {
                 self.active_voice = idx;
             }
         }
@@ -1913,6 +1909,24 @@ impl App {
         let clip = self.comp.clips.get(&self.clip)?;
         let part = clip.parts.get(&self.active_part)?;
         part.staff.voices.iter().find(|(_, v)| v.index == idx).map(|(id, _)| *id)
+    }
+
+    /// RGBA for `voice` in the active part: its VPG member color, an explicit
+    /// non-VPG track color, or the default palette cycled. Mirrors the logic in
+    /// `part_palettes` so the toolbar buttons match the notation.
+    fn voice_color(&self, voice: u8) -> [f32; 4] {
+        let track = self.bound_track(self.active_part).and_then(|t| self.comp.tracks.get(&t));
+        match track {
+            Some(Track { backing: TrackBacking::Vpg(v), .. }) if !v.members.is_empty() => {
+                let m = &v.members[voice as usize % v.members.len()];
+                [m.color.r, m.color.g, m.color.b, m.color.a]
+            }
+            Some(Track { color: Some(c), .. }) => [c.r, c.g, c.b, c.a],
+            _ => {
+                let p = VoicePalette::default_palette();
+                p.0[voice as usize % p.0.len()]
+            }
+        }
     }
 
     fn selected_note(&self) -> Option<NoteId> {
@@ -3982,6 +3996,29 @@ fn selected_button(ui: &imgui::Ui, label: impl AsRef<str>, selected: bool) -> bo
     ui.button(label)
 }
 
+/// A button tinted with `color`: dimmed when unselected, full/brightened when
+/// selected. Text flips to dark on light fills so labels stay legible.
+fn voice_button(ui: &imgui::Ui, label: impl AsRef<str>, color: [f32; 4], selected: bool) -> bool {
+    let scale = |f: f32| {
+        let c = |x: f32| (x * f).min(1.0);
+        [c(color[0]), c(color[1]), c(color[2]), 1.0]
+    };
+    let (base, hover, active) = if selected {
+        (scale(1.0), scale(1.2), scale(0.85))
+    } else {
+        (scale(0.42), scale(0.6), scale(0.8))
+    };
+    let lum = 0.299 * base[0] + 0.587 * base[1] + 0.114 * base[2];
+    let text = if lum > 0.6 { [0.05, 0.05, 0.05, 1.0] } else { [0.92, 0.92, 0.95, 1.0] };
+    let _tokens = (
+        ui.push_style_color(imgui::StyleColor::Button, base),
+        ui.push_style_color(imgui::StyleColor::ButtonHovered, hover),
+        ui.push_style_color(imgui::StyleColor::ButtonActive, active),
+        ui.push_style_color(imgui::StyleColor::Text, text),
+    );
+    ui.button(label)
+}
+
 /// True if a drag moved beyond a small click threshold.
 fn drag_moved(start: [f32; 2], cur: [f32; 2]) -> bool {
     (start[0] - cur[0]).abs() > 3.0 || (start[1] - cur[1]).abs() > 3.0
@@ -4032,7 +4069,7 @@ fn minimal_project(soundfont: &Path) -> Composition {
     let track: TrackId = c.ids.fresh();
     c.tracks.insert(
         track,
-        Track { name: "Piano".into(), instrument: inst, backing: TrackBacking::Single(ChannelSpec { backend, midi_channel: 0 }), state: Default::default() },
+        Track { name: "Piano".into(), instrument: inst, backing: TrackBacking::Single(ChannelSpec { backend, midi_channel: 0 }), state: Default::default(), color: None },
     );
 
     let part: PartId = c.ids.fresh();
@@ -4096,6 +4133,7 @@ fn build_demo(soundfont: &Path) -> Composition {
             instrument: piano_inst,
             backing: TrackBacking::Single(ChannelSpec { backend, midi_channel: 0 }),
             state: Default::default(),
+            color: None,
         },
     );
 
@@ -4112,6 +4150,7 @@ fn build_demo(soundfont: &Path) -> Composition {
                 ],
             }),
             state: Default::default(),
+            color: None,
         },
     );
 

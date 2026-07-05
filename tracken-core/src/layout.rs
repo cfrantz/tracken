@@ -1012,13 +1012,14 @@ pub fn classify(dur: Rational64) -> (Glyph, u8, u8, bool) {
     } else {
         dur
     };
-    let bases: [(Rational64, Glyph, u8, bool); 6] = [
+    let bases: [(Rational64, Glyph, u8, bool); 7] = [
         (Rational64::new(4, 1), Glyph::NoteheadWhole, 0, false),
         (Rational64::new(2, 1), Glyph::NoteheadHalf, 0, true),
         (Rational64::new(1, 1), Glyph::NoteheadBlack, 0, true),
         (Rational64::new(1, 2), Glyph::NoteheadBlack, 1, true), // eighth
         (Rational64::new(1, 4), Glyph::NoteheadBlack, 2, true), // sixteenth
         (Rational64::new(1, 8), Glyph::NoteheadBlack, 3, true), // thirty-second
+        (Rational64::new(1, 16), Glyph::NoteheadBlack, 4, true), // sixty-fourth
     ];
     let dot_mults = [
         (0u8, Rational64::new(1, 1)),
@@ -1444,8 +1445,12 @@ fn flag_glyph(flags: u8, up: bool) -> Glyph {
     match (flags, up) {
         (1, true) => Glyph::Flag8thUp,
         (1, false) => Glyph::Flag8thDown,
-        (_, true) => Glyph::Flag16thUp,
-        (_, false) => Glyph::Flag16thDown,
+        (2, true) => Glyph::Flag16thUp,
+        (2, false) => Glyph::Flag16thDown,
+        (3, true) => Glyph::Flag32ndUp,
+        (3, false) => Glyph::Flag32ndDown,
+        (_, true) => Glyph::Flag64thUp,
+        (_, false) => Glyph::Flag64thDown,
     }
 }
 
@@ -1525,6 +1530,8 @@ mod tests {
         assert_eq!(classify(D::quarters(1).0), (Glyph::NoteheadBlack, 0, 0, true));
         assert_eq!(classify(D::frac(1, 2).0), (Glyph::NoteheadBlack, 1, 0, true)); // eighth
         assert_eq!(classify(D::frac(1, 4).0), (Glyph::NoteheadBlack, 2, 0, true)); // sixteenth
+        assert_eq!(classify(D::frac(1, 8).0), (Glyph::NoteheadBlack, 3, 0, true)); // 32nd
+        assert_eq!(classify(D::frac(1, 16).0), (Glyph::NoteheadBlack, 4, 0, true)); // 64th
         assert_eq!(classify(D::frac(3, 2).0), (Glyph::NoteheadBlack, 0, 1, true)); // dotted quarter
         assert_eq!(classify(D::quarters(3).0), (Glyph::NoteheadHalf, 0, 1, true)); // dotted half
     }

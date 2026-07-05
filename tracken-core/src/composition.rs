@@ -154,7 +154,7 @@ mod tests {
         };
         c.tracks.insert(
             track,
-            Track { name: "Chip Lead".into(), instrument: inst, backing: TrackBacking::Vpg(vpg), state: Default::default() },
+            Track { name: "Chip Lead".into(), instrument: inst, backing: TrackBacking::Vpg(vpg), state: Default::default(), color: None },
         );
 
         let part: PartId = c.ids.fresh();

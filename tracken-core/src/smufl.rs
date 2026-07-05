@@ -36,6 +36,10 @@ pub enum Glyph {
     Flag8thDown,
     Flag16thUp,
     Flag16thDown,
+    Flag32ndUp,
+    Flag32ndDown,
+    Flag64thUp,
+    Flag64thDown,
 
     AugmentationDot,
 
@@ -86,7 +90,7 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph the layout engine can emit (for building a font atlas range).
-    pub const ALL: [Glyph; 66] = [
+    pub const ALL: [Glyph; 70] = [
         Glyph::GClef,
         Glyph::FClef,
         Glyph::CClef,
@@ -111,6 +115,10 @@ impl Glyph {
         Glyph::Flag8thDown,
         Glyph::Flag16thUp,
         Glyph::Flag16thDown,
+        Glyph::Flag32ndUp,
+        Glyph::Flag32ndDown,
+        Glyph::Flag64thUp,
+        Glyph::Flag64thDown,
         Glyph::AugmentationDot,
         Glyph::TimeSig0,
         Glyph::TimeSig1,
@@ -231,6 +239,10 @@ impl Glyph {
             Flag8thDown => '\u{E241}',
             Flag16thUp => '\u{E242}',
             Flag16thDown => '\u{E243}',
+            Flag32ndUp => '\u{E244}',
+            Flag32ndDown => '\u{E245}',
+            Flag64thUp => '\u{E246}',
+            Flag64thDown => '\u{E247}',
             AugmentationDot => '\u{E1E7}',
             TimeSig0 => '\u{E080}',
             TimeSig1 => '\u{E081}',
@@ -304,6 +316,10 @@ impl Glyph {
             Flag8thDown => "flag8thDown",
             Flag16thUp => "flag16thUp",
             Flag16thDown => "flag16thDown",
+            Flag32ndUp => "flag32ndUp",
+            Flag32ndDown => "flag32ndDown",
+            Flag64thUp => "flag64thUp",
+            Flag64thDown => "flag64thDown",
             AugmentationDot => "augmentationDot",
             TimeSig0 => "timeSig0",
             TimeSig1 => "timeSig1",

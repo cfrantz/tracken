@@ -740,6 +740,7 @@ mod tests {
             instrument: InstrumentId(0),
             backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 0 }),
             state: Default::default(),
+            color: None,
         }
     }
 

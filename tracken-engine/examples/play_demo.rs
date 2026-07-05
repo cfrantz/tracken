@@ -36,6 +36,7 @@ fn build() -> Composition {
             instrument: inst,
             backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 0 }),
             state: Default::default(),
+            color: None,
         },
     );
 

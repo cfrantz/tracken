@@ -513,6 +513,7 @@ mod tests {
                 instrument: inst,
                 backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 3 }),
                 state: Default::default(),
+                color: None,
             },
         );
 
@@ -674,6 +675,7 @@ mod tests {
                 instrument: inst,
                 backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 5 }),
                 state: Default::default(),
+                color: None,
             },
         );
         let pl2: PlacementId = c.ids.fresh();
