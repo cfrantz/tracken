@@ -413,6 +413,9 @@ impl App {
                 if ui.menu_item("New track") {
                     self.add_part(None);
                 }
+                if ui.menu_item("New percussion track") {
+                    self.add_percussion_part();
+                }
                 let tracks: Vec<(TrackId, String)> =
                     self.comp.tracks.iter().map(|(id, t)| (*id, t.name.clone())).collect();
                 if !tracks.is_empty() {
@@ -577,6 +580,31 @@ impl App {
         let at = self.comp.clips.get(&self.clip).map(|c| c.parts.len()).unwrap_or(0);
         let value =
             Part { name: format!("Part {}", at + 1), kind: PartKind::Pitched, voice_count: 1, staff };
+        self.history
+            .execute(&mut self.comp, Box::new(AddPart { clip: self.clip, id, at, value, track }));
+        self.history.commit();
+        self.active_part = id;
+        self.active_voice = 0;
+        self.recompute();
+    }
+
+    fn add_percussion_part(&mut self) {
+        self.history.begin("add percussion track");
+        let track = Some(self.add_percussion_track_inner());
+        let id: PartId = self.comp.ids.fresh();
+        let voice0: VoiceId = self.comp.ids.fresh();
+        let voice1: VoiceId = self.comp.ids.fresh();
+        let mut voices = IndexMap::new();
+        voices.insert(voice0, Voice::new(0));
+        voices.insert(voice1, Voice::new(1));
+        let staff = Staff { clef: Clef::Percussion, voices, ..Default::default() };
+        let value = Part {
+            name: "Drums".into(),
+            kind: PartKind::Percussion,
+            voice_count: 2,
+            staff,
+        };
+        let at = self.comp.clips.get(&self.clip).map(|c| c.parts.len()).unwrap_or(0);
         self.history
             .execute(&mut self.comp, Box::new(AddPart { clip: self.clip, id, at, value, track }));
         self.history.commit();

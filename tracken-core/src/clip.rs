@@ -33,7 +33,6 @@ pub struct Part {
 pub enum PartKind {
     Pitched,
     Percussion,
-    DrumMap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

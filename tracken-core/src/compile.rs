@@ -586,6 +586,93 @@ mod tests {
     }
 
     #[test]
+    fn percussion_note_plays_on_channel_9() {
+        use crate::pitch::spell_midi;
+        use crate::staff::{Clef, KeySignature};
+
+        let mut c = Composition::new();
+        let art: ArticulationId = c.ids.fresh();
+        let mut arts = IndexMap::new();
+        arts.insert(
+            art,
+            Articulation {
+                name: "kit".into(),
+                trigger: ArticulationTrigger::Default,
+                midi: MidiArticulation { bank: 0, program: 0 },
+            },
+        );
+        let inst: InstrumentId = c.ids.fresh();
+        c.instruments.insert(inst, Instrument { name: "Drum Kit".into(), default_articulation: art, articulations: arts });
+
+        let track: TrackId = c.ids.fresh();
+        c.tracks.insert(
+            track,
+            Track {
+                name: "Drums".into(),
+                instrument: inst,
+                backing: TrackBacking::Single(ChannelSpec { backend: BackendId(0), midi_channel: 9 }),
+                state: Default::default(),
+                color: None,
+            },
+        );
+
+        let part: PartId = c.ids.fresh();
+        let voice: VoiceId = c.ids.fresh();
+        let note: NoteId = c.ids.fresh();
+        let mut voices = IndexMap::new();
+        voices.insert(
+            voice,
+            Voice {
+                index: 0,
+                elements: vec![Element::Note(Note::single(
+                    note,
+                    MusicalTime::quarters(0),
+                    MusicalDuration::quarters(1),
+                    spell_midi(38, KeySignature::default()),
+                ))],
+            },
+        );
+        let staff = Staff { voices, clef: Clef::Percussion, ..Default::default() };
+        let mut parts = IndexMap::new();
+        parts.insert(part, Part { name: "Drums".into(), kind: PartKind::Percussion, voice_count: 1, staff });
+        let clip: ClipId = c.ids.fresh();
+        c.clips.insert(
+            clip,
+            Clip {
+                name: "c".into(),
+                meter_map: MeterMap::default(),
+                length: MusicalDuration::quarters(4),
+                parts,
+                default_binding: vec![],
+            },
+        );
+
+        let pl: PlacementId = c.ids.fresh();
+        c.arrangement.placements.insert(
+            pl,
+            crate::arrangement::Placement {
+                clip,
+                start: MusicalTime::quarters(0),
+                bindings: vec![crate::arrangement::PartBinding { part, track, transpose: 0 }],
+            },
+        );
+
+        let perf = compile(&c);
+        // Program, PitchBend(0), NoteOn, NoteOff
+        assert_eq!(perf.events.len(), 4);
+        assert_eq!(perf.events[0].channel, 9);
+        assert_eq!(perf.events[0].msg, PerfMsg::Program { bank: 0, program: 0 });
+        assert_eq!(perf.events[1].channel, 9);
+        assert_eq!(perf.events[1].msg, PerfMsg::PitchBend { value: 0 });
+        assert_eq!(perf.events[2].channel, 9);
+        assert_eq!(perf.events[2].msg, PerfMsg::NoteOn { key: 38, velocity: 80 });
+        assert_eq!(perf.events[3].channel, 9);
+        assert_eq!(perf.events[3].msg, PerfMsg::NoteOff { key: 38 });
+        assert!((perf.events[3].time - 0.5).abs() < 1e-9);
+        assert!((perf.end - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn bend_resets_after_a_microtonal_note() {
         let mut c = one_note_comp();
         let part = c.clips.values_mut().next().unwrap().parts.values_mut().next().unwrap();

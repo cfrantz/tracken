@@ -90,7 +90,7 @@ impl App {
                 TrackBacking::Vpg(v) => v.members.iter().map(|m| m.channel.midi_channel).collect(),
             })
             .collect();
-        (0..16u8).find(|c| !used.contains(c)).unwrap_or(0)
+        (0..16u8).filter(|c| *c != 9).find(|c| !used.contains(c)).unwrap_or(0)
     }
 
     fn first_backend(&self) -> BackendId {
@@ -118,6 +118,10 @@ impl App {
         ui.window("Tracks").build(|| {
                 if ui.button("Add##track") {
                     self.add_track();
+                }
+                ui.same_line();
+                if ui.button("Add Drums##track") {
+                    self.add_percussion_track();
                 }
                 ui.same_line();
                 if ui.button("Delete##track") {
@@ -344,6 +348,59 @@ impl App {
         self.recompute();
     }
 
+    fn add_percussion_track(&mut self) {
+        self.history.begin("add percussion track");
+        let id = self.add_percussion_track_inner();
+        self.history.commit();
+        self.sel_track = Some(id);
+        self.recompute();
+    }
+
+    fn drum_kit_instrument(&mut self) -> InstrumentId {
+        if let Some((&id, _)) = self.comp.instruments.iter().find(|(_, inst)| inst.name == "Drum Kit") {
+            id
+        } else {
+            let art: ArticulationId = self.comp.ids.fresh();
+            let mut arts = IndexMap::new();
+            arts.insert(
+                art,
+                Articulation {
+                    name: "kit".into(),
+                    trigger: ArticulationTrigger::Default,
+                    // bank 0 on purpose: rustysynth adds +128 itself on channel 9.
+                    midi: MidiArticulation { bank: 0, program: 0 },
+                },
+            );
+            let value = Instrument {
+                name: "Drum Kit".into(),
+                default_articulation: art,
+                articulations: arts,
+            };
+            let id: InstrumentId = self.comp.ids.fresh();
+            let at = self.comp.instruments.len();
+            self.history.execute(&mut self.comp, Box::new(AddInstrument { id, at, value }));
+            id
+        }
+    }
+
+    pub(super) fn add_percussion_track_inner(&mut self) -> TrackId {
+        let inst = self.drum_kit_instrument();
+        let value = Track {
+            name: "Drums".into(),
+            instrument: inst,
+            backing: TrackBacking::Single(ChannelSpec {
+                backend: self.first_backend(),
+                midi_channel: 9,
+            }),
+            state: Default::default(),
+            color: None,
+        };
+        let id: TrackId = self.comp.ids.fresh();
+        let at = self.comp.tracks.len();
+        self.history.execute(&mut self.comp, Box::new(AddTrack { id, at, value }));
+        id
+    }
+
     /// Create a default track (and an instrument if the roster is empty) inside
     /// the caller's open transaction; returns the new track's id.
     pub(super) fn add_track_inner(&mut self) -> TrackId {
@@ -501,7 +558,11 @@ impl App {
                         let label = format!("{:03}:{:03} {}##p{}", p.bank, p.program, p.name, aid.0);
                         if ui.selectable_config(label).selected(sel).build() {
                             let mut v = inst.clone();
-                            v.articulations[aid].midi = MidiArticulation { bank: p.bank, program: p.program };
+                            // When the selected preset has bank == 128, we store bank 0 in the
+                            // composition because rustysynth automatically adds 128 internally
+                            // for channel 9, so storing bank 0 results in the correct kit bank.
+                            let target_bank = if p.bank == 128 { 0 } else { p.bank };
+                            v.articulations[aid].midi = MidiArticulation { bank: target_bank, program: p.program };
                             self.exec_set_instrument(iid, v);
                         }
                     }

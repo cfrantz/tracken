@@ -235,6 +235,35 @@ mod tests {
     }
 
     #[test]
+    fn percussion_part_round_trips() {
+        let mut c = Composition::new();
+        let part_id: PartId = c.ids.fresh();
+        let clip_id: ClipId = c.ids.fresh();
+        let mut parts = IndexMap::new();
+        parts.insert(
+            part_id,
+            Part {
+                name: "Drums".into(),
+                kind: PartKind::Percussion,
+                voice_count: 2,
+                staff: Staff::default(),
+            },
+        );
+        c.clips.insert(
+            clip_id,
+            Clip {
+                name: "c".into(),
+                meter_map: MeterMap::default(),
+                length: MusicalDuration::quarters(4),
+                parts,
+                default_binding: vec![],
+            },
+        );
+        let back = Composition::from_json(&c.to_json().unwrap()).unwrap();
+        assert_eq!(c, back);
+    }
+
+    #[test]
     fn default_round_trip() {
         let c = Composition::new();
         assert_eq!(c, Composition::from_json(&c.to_json().unwrap()).unwrap());
