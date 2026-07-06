@@ -24,7 +24,7 @@ Optionally show music notation while playing back the entire arrangement.
 Perhaps achieve by activating the relevant clip tab and showing the
 playhead in that clip.
 
-## Text Events
+## ~~Text Events~~ (done)
 Allow placement of arbitrary "text events" into the score.  Text events
 don't affect playback in any way, but can be inserted into the score for
 keeping notes or for interpretation of the saved data by other programs.
@@ -39,11 +39,20 @@ A text event is a box that can hold an arbitrary text string and has many config
 - The line segment can be articulated with 2 or more joints; the endpoints of the line and the joints can be adjusted with the mouse.
 - The line segment has a color and thickness.  It defaults to the color and thickness of the box outline.
 
+(done — positionable/styleable `TextEvent` boxes with configurable font size, background/
+outline colors + alpha, outline thickness, and a multi-jointed leader line (draggable
+endpoints/joints) to the event's score location; docs/plans/text-events.md,
+docs/plans/leader-joints.md. Playback-inert; serves as the basis for the annotations below.)
+
 Text events will be used as the basis for adding other arbitrary events/annotations into the score.
 - ~~After completing text events, we'll refactor pitch bend events to use a text event to display/control its annotation.~~ (done — a note's cents offset is now a positionable/styleable `cents_label` TextEvent box; docs/plans/pitch-bend-textevent.md)
 
-### Midi program change events
+### ~~Midi program change events~~ (done)
 We'll use the text-event infrastructure to allow tracks (or voices in VPGs) to change their midi instrument at a particular time in the score.
+
+(done — score-placed program-change boxes (`StaffEventKind::ProgramChange`) with a
+SoundFont-preset picker and optional target voice; applied at compile time from the
+latest change at/before each note's onset; docs/plans/program-change.md)
 
 ### ~~Midi effects controls~~ (done)
 We'll use the text-event infrastructure to allow management of continuous controllers and set values for common controllers like reverb and chorus. (done — score-placed `RawMidi`/`ControlChange` boxes with a named-CC picker + value slider; docs/plans/cc-effects.md)
@@ -59,6 +68,16 @@ We'll use the text-event infrastructure to allow management of continuous contro
 
 ## Track header improvements
 - Allow vertical drag on the seam between two tracks or at track boundaries to set the track's vertical size.  Helpful for tracks with notes/items well above or below the staff.
+
+## ~~Hide voices~~ (done)
+When a part has multiple voices (such as a VPG) and the notation gets dense, allow
+hiding voices to declutter.
+
+(done — right-click a voice button (V0, V1, …) to toggle "Hide voice"/"Show voice" for
+that voice of the active part; hidden buttons render darkened. Display-only filter:
+`layout_clip` takes a hidden `(part, voice)` set and omits those voices from both the
+drawn glyphs and the accidental plan, while playback (compile) is unaffected. Hiding the
+active voice moves note entry to the lowest still-visible voice.)
 
 ## Zoom
 - ~~Allow a horizontal spacing slider in the arranger similar to the one in the track editor.~~ (done)
