@@ -494,7 +494,7 @@ impl App {
             ui.separator();
             self.editor_body(ui);
             ui.text_disabled(&self.status);
-            ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  . = dots  |  , = tuplet  |  arrows = move/transpose  |  Ctrl+Z/Y = undo");
+            ui.text_disabled("home row = piano  |  Shift/Alt = octave  |  1-5 = duration  |  . = dots  |  , = tuplet  |  arrows = move/transpose  |  ' = respell  |  Ctrl+Z/Y = undo");
         });
 
         // The closure below only runs while the Arranger is visible; default to
@@ -1410,6 +1410,10 @@ impl App {
                     self.toggle_gliss();
                 }
                 ui.separator();
+                if ui.menu_item("Respell (enharmonic)") {
+                    self.respell_selected();
+                }
+                ui.separator();
                 if ui.menu_item("Pitch offset...") {
                     let cents = self.targets().first().and_then(|&nid| {
                         self.locate_note(nid).and_then(|(_, _, _, note)| {
@@ -1631,6 +1635,9 @@ impl App {
         }
         if ui.is_key_pressed_no_repeat(Key::DownArrow) {
             self.transpose_selected(if shift { -12 } else { -1 });
+        }
+        if ui.is_key_pressed_no_repeat(Key::Apostrophe) {
+            self.respell_selected();
         }
         if ui.is_key_pressed_no_repeat(Key::LeftArrow) {
             self.navigate(false);
@@ -2296,6 +2303,29 @@ impl App {
                     } else {
                         *p = spell_midi(p.midi() + semitones, key);
                     }
+                }
+                self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
+            }
+        }
+        self.history.commit();
+        self.recompute();
+    }
+
+    /// Cycle the enharmonic spelling of every pitch in the selection in place
+    /// (same sounding pitch, different notation). Percussion notes are skipped.
+    fn respell_selected(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.history.begin("respell");
+        for nid in targets {
+            if let Some((part, vid, _, mut note)) = self.locate_note(nid) {
+                if self.part_is_percussion(part) {
+                    continue;
+                }
+                for p in note.pitches.iter_mut() {
+                    *p = tracken_core::respell(*p);
                 }
                 self.history.execute(&mut self.comp, Box::new(SetNote { clip: self.clip, part, voice: vid, note: nid, value: note }));
             }

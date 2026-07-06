@@ -73,8 +73,14 @@ Allow changing tempo.
 - Octave symbols 8va, 8vb, 15ma, 15mb.
 - Should we retrofit dynamics into displaying like text events?  Would allow arbitrary positioning when things are crowded, but would make handling hairpins more difficult.
 
-## Enharmonic spellings
+## ~~Enharmonic spellings~~ (done)
 In musescore, I can have control over how out-of-key notes are spelled (either with a sharp or flat) by moving a note up or down.  Lets investigate and disucss how this should work.
+
+(done — pitch is already a spelled `Step`+`alter`+`octave`, so a `respell` command
+cycles a selected note's spelling in place (same sounding pitch), preferring
+single-accidental toggles like C#↔Db and only using double accidentals for D/G/A
+naturals. Surfaced as a note right-click "Respell (enharmonic)" item and the `'` key;
+percussion is skipped. docs/plans/enharmonic.md)
 
 ## Arranger Timeline
 What does the ruler on the timeline represent (measures?).

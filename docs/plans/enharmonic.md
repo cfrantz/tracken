@@ -126,7 +126,15 @@ Unit tests (pattern: pitch.rs:133-181):
 **Status: DONE** (commit pending). Implemented in pitch.rs, re-exported from lib.rs:46,
 5 unit tests added; `cargo test -p tracken-core` = 119 passed.
 
-## Phase 2 — app command + surfaces
+## Phase 2 — app command + surfaces  *(DONE)*
+
+Implemented: `respell_selected` (app.rs, after `transpose_selected`), the
+"Respell (enharmonic)" item in the `notectx` popup's non-percussion block, and the
+`'` (`Key::Apostrophe`) keybinding + toolbar help entry. `J` was unavailable (piano
+key), so the binding is the apostrophe. `cargo build`/`clippy` clean, workspace tests
+119 passed. GUI click/keypress not driven end-to-end (no input-injection path for the
+imgui GUI); `respell_selected` mirrors the trusted `transpose_selected` and the novel
+`respell` logic is unit-tested in core.
 
 `tracken-app/src/app.rs`. Mirror `transpose_selected` (app.rs:2280).
 
