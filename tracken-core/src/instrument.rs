@@ -8,8 +8,17 @@ use crate::ids::ArticulationId;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instrument {
     pub name: String,
+    /// Sounding pitch offset from written notation, in semitones (a transposing
+    /// instrument). Applied at compile only — notation stays as written. E.g. a
+    /// bass that sounds an octave below its notation has `transpose: -12`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transpose: i8,
     pub default_articulation: ArticulationId,
     pub articulations: IndexMap<ArticulationId, Articulation>,
+}
+
+fn is_zero(v: &i8) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -90,6 +90,14 @@ What does the ruler on the timeline represent (measures?).
 ## Global MIDI properties
 How should we apply effects or other controller-change events that are meant to be a default setting for a track or voice? (e.g. chorus or reverb that would apply to all fragments placed into a track).
 
+## ~~Transposing instruments~~ (done)
+Allow an instrument to sound a fixed number of semitones away from how it is written
+in notation (e.g. a bass that sounds an octave below its notation).
+
+(done — `Instrument.transpose` (semitones, serde-default 0) folded into the placement
+transpose at compile time in `lower_part`, so playback shifts but notation stays as
+written; edited via a "Transpose" field in the Instruments panel.)
+
 # ~~Percussion Tracks~~ (done)
 How should we add percussion tracks?
 - Most of the framework is present for rendering; need to select appropriate percussion symbols.  

@@ -109,7 +109,7 @@ impl App {
                 midi: MidiArticulation { bank: 0, program: 0 },
             },
         );
-        Instrument { name: name.into(), default_articulation: art, articulations: arts }
+        Instrument { name: name.into(), transpose: 0, default_articulation: art, articulations: arts }
     }
 
     // ---- tracks panel ----
@@ -373,6 +373,7 @@ impl App {
             );
             let value = Instrument {
                 name: "Drum Kit".into(),
+                transpose: 0,
                 default_articulation: art,
                 articulations: arts,
             };
@@ -485,6 +486,21 @@ impl App {
             let mut v = inst.clone();
             v.name = name.trim().to_string();
             self.exec_set_instrument(iid, v);
+        }
+
+        let mut transpose = inst.transpose as i32;
+        ui.set_next_item_width(140.0);
+        ui.input_int("Transpose##inst", &mut transpose).build();
+        if ui.is_item_hovered() {
+            ui.tooltip_text("sounding offset from notation, in semitones (e.g. -12 = sounds an octave lower); playback only, notation is unchanged");
+        }
+        if ui.is_item_deactivated_after_edit() {
+            let t = transpose.clamp(-48, 48) as i8;
+            if t != inst.transpose {
+                let mut v = inst.clone();
+                v.transpose = t;
+                self.exec_set_instrument(iid, v);
+            }
         }
 
         ui.text_disabled("articulations (o = default; text triggers it from the staff):");

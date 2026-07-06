@@ -4312,7 +4312,7 @@ fn minimal_project(soundfont: &Path) -> Composition {
     let mut arts = IndexMap::new();
     arts.insert(art, Articulation { name: "normal".into(), trigger: ArticulationTrigger::Default, midi: MidiArticulation { bank: 0, program: 0 } });
     let inst: InstrumentId = c.ids.fresh();
-    c.instruments.insert(inst, Instrument { name: "Piano".into(), default_articulation: art, articulations: arts });
+    c.instruments.insert(inst, Instrument { name: "Piano".into(), transpose: 0, default_articulation: art, articulations: arts });
 
     let track: TrackId = c.ids.fresh();
     c.tracks.insert(
@@ -4366,7 +4366,7 @@ fn build_demo(soundfont: &Path) -> Composition {
             },
         );
         let id: InstrumentId = c.ids.fresh();
-        c.instruments.insert(id, Instrument { name: name.into(), default_articulation: art, articulations: arts });
+        c.instruments.insert(id, Instrument { name: name.into(), transpose: 0, default_articulation: art, articulations: arts });
         id
     };
 

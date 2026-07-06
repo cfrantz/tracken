@@ -132,7 +132,7 @@ mod tests {
         let inst: InstrumentId = c.ids.fresh();
         c.instruments.insert(
             inst,
-            Instrument { name: "Violin".into(), default_articulation: art, articulations: arts },
+            Instrument { name: "Violin".into(), transpose: 0, default_articulation: art, articulations: arts },
         );
 
         let track: TrackId = c.ids.fresh();

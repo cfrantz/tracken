@@ -296,6 +296,9 @@ fn lower_part(
     base: MusicalTime,
 ) {
     let instrument = comp.instruments.get(&track.instrument);
+    // A transposing instrument shifts sounding pitch below/above its notation;
+    // fold it into the placement transpose (notation is unaffected).
+    let transpose = transpose.saturating_add(instrument.map(|i| i.transpose).unwrap_or(0));
     // Technique-text changes on this staff, in onset order.
     let mut texts: Vec<(MusicalTime, &str)> = part
         .staff
@@ -503,7 +506,7 @@ mod tests {
             },
         );
         let inst: InstrumentId = c.ids.fresh();
-        c.instruments.insert(inst, Instrument { name: "i".into(), default_articulation: art, articulations: arts });
+        c.instruments.insert(inst, Instrument { name: "i".into(), transpose: 0, default_articulation: art, articulations: arts });
 
         let track: TrackId = c.ids.fresh();
         c.tracks.insert(
@@ -586,6 +589,20 @@ mod tests {
     }
 
     #[test]
+    fn instrument_transpose_shifts_sounding_pitch() {
+        // one_note_comp binds the placement at +12 (written C4/60 -> sounding 72).
+        // A transposing instrument at -12 folds in and cancels it, so the note
+        // sounds at the written C4 (60). Notation is untouched by construction.
+        let mut c = one_note_comp();
+        for inst in c.instruments.values_mut() {
+            inst.transpose = -12;
+        }
+        let perf = compile(&c);
+        let noteon = perf.events.iter().find(|e| matches!(e.msg, PerfMsg::NoteOn { .. })).unwrap();
+        assert_eq!(noteon.msg, PerfMsg::NoteOn { key: 60, velocity: 80 });
+    }
+
+    #[test]
     fn percussion_note_plays_on_channel_9() {
         use crate::pitch::spell_midi;
         use crate::staff::{Clef, KeySignature};
@@ -602,7 +619,7 @@ mod tests {
             },
         );
         let inst: InstrumentId = c.ids.fresh();
-        c.instruments.insert(inst, Instrument { name: "Drum Kit".into(), default_articulation: art, articulations: arts });
+        c.instruments.insert(inst, Instrument { name: "Drum Kit".into(), transpose: 0, default_articulation: art, articulations: arts });
 
         let track: TrackId = c.ids.fresh();
         c.tracks.insert(
