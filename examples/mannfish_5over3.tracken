@@ -1,0 +1,3345 @@
+{
+  "meta": {
+    "title": "untitled",
+    "author": ""
+  },
+  "ppq": 960,
+  "tempo_map": {
+    "points": [
+      {
+        "pos": [
+          0,
+          1
+        ],
+        "bpm": 120.0,
+        "curve": "Step"
+      }
+    ]
+  },
+  "backends": {
+    "0": {
+      "name": "SoundFont",
+      "kind": {
+        "SoundFont": {
+          "path": "assets/GeneralUser_LV2.sf2"
+        }
+      }
+    }
+  },
+  "tracks": {
+    "3": {
+      "name": "Piano1",
+      "instrument": 2,
+      "backing": {
+        "Vpg": {
+          "members": [
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 0
+              },
+              "label": "Voice 1",
+              "color": {
+                "r": 0.31,
+                "g": 0.486,
+                "b": 0.729,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            },
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 1
+              },
+              "label": "Voice 2",
+              "color": {
+                "r": 0.973,
+                "g": 0.573,
+                "b": 0.09,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            }
+          ]
+        }
+      },
+      "state": {
+        "muted": false,
+        "soloed": false,
+        "gain": 1.0,
+        "pan": 0.0
+      },
+      "color": null
+    },
+    "8": {
+      "name": "Piano2",
+      "instrument": 2,
+      "backing": {
+        "Vpg": {
+          "members": [
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 2
+              },
+              "label": "Voice 1",
+              "color": {
+                "r": 0.31,
+                "g": 0.486,
+                "b": 0.729,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            },
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 3
+              },
+              "label": "Voice 2",
+              "color": {
+                "r": 0.973,
+                "g": 0.573,
+                "b": 0.09,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            },
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 4
+              },
+              "label": "Voice 3",
+              "color": {
+                "r": 0.2,
+                "g": 0.651,
+                "b": 0.361,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            },
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 5
+              },
+              "label": "Voice 4",
+              "color": {
+                "r": 0.878,
+                "g": 0.204,
+                "b": 0.149,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            },
+            {
+              "channel": {
+                "backend": 0,
+                "midi_channel": 6
+              },
+              "label": "Voice 5",
+              "color": {
+                "r": 0.635,
+                "g": 0.427,
+                "b": 0.761,
+                "a": 1.0
+              },
+              "caps": {
+                "pitched": true
+              }
+            }
+          ]
+        }
+      },
+      "state": {
+        "muted": false,
+        "soloed": false,
+        "gain": 1.0,
+        "pan": 0.0
+      },
+      "color": null
+    }
+  },
+  "instruments": {
+    "2": {
+      "name": "Piano",
+      "default_articulation": 1,
+      "articulations": {
+        "1": {
+          "name": "normal",
+          "trigger": "Default",
+          "midi": {
+            "bank": 0,
+            "program": 0
+          }
+        }
+      }
+    }
+  },
+  "clips": {
+    "6": {
+      "name": "In C",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "9": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "10": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 13,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "14": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 15,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 19,
+                        "text": "",
+                        "box_dx": 3.25,
+                        "box_dy": -2.3333335,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "11": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "12": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 16,
+                      "onset": [
+                        1,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "B",
+                          "alter": 0,
+                          "octave": 4,
+                          "cents": -12
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 20,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 17,
+                      "onset": [
+                        2,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 18,
+                      "onset": [
+                        3,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 21,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 9,
+          "track": 3
+        },
+        {
+          "part": 11,
+          "track": 8
+        }
+      ]
+    },
+    "25": {
+      "name": "Clip 2",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "23": {
+          "name": "Part 1",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "24": {
+                "index": 0,
+                "elements": []
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 23,
+          "track": 3
+        }
+      ]
+    },
+    "36": {
+      "name": "Over C",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "26": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "28": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 27,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "30": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 29,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -16
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 19,
+                        "text": "",
+                        "box_dx": 3.5833333,
+                        "box_dy": -3.2500002,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.16666667,
+                            -1.8333334
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "31": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "35": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 32,
+                      "onset": [
+                        1,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 20,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 33,
+                      "onset": [
+                        2,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "F",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 34,
+                      "onset": [
+                        3,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -16
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 21,
+                        "text": "",
+                        "box_dx": 2.0833333,
+                        "box_dy": -4.75,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.16666667,
+                            -1.6666666
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 26,
+          "track": 3
+        },
+        {
+          "part": 31,
+          "track": 8
+        }
+      ]
+    },
+    "49": {
+      "name": "Under C",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "39": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "41": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 40,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 6
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "43": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 42,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 19,
+                        "text": "",
+                        "box_dx": 3.5833333,
+                        "box_dy": -3.2500002,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.33333334,
+                            -0.25
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "44": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "48": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 56,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        2,
+                        3
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 6
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 57,
+                      "onset": [
+                        2,
+                        3
+                      ],
+                      "duration": [
+                        2,
+                        3
+                      ],
+                      "pitches": [
+                        {
+                          "step": "B",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": -31
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 62,
+                        "text": "",
+                        "box_dx": 0.16666667,
+                        "box_dy": -5.8333335,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.16666667,
+                            -1.9166666
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 58,
+                      "onset": [
+                        4,
+                        3
+                      ],
+                      "duration": [
+                        2,
+                        3
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": 14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 63,
+                        "text": "",
+                        "box_dx": -0.083333336,
+                        "box_dy": -5.6666665,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.16666667,
+                            -1.1666666
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 59,
+                      "onset": [
+                        2,
+                        1
+                      ],
+                      "duration": [
+                        2,
+                        3
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": -18
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 64,
+                        "text": "",
+                        "box_dx": 0.083333336,
+                        "box_dy": -5.6666665,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.25,
+                            -1.1666666
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 60,
+                      "onset": [
+                        8,
+                        3
+                      ],
+                      "duration": [
+                        2,
+                        3
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 65,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -5.5833335,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 61,
+                      "onset": [
+                        10,
+                        3
+                      ],
+                      "duration": [
+                        2,
+                        3
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": -18
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 66,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -5.5,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.33333334,
+                            -1.1666666
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 39,
+          "track": 3
+        },
+        {
+          "part": 44,
+          "track": 8
+        }
+      ]
+    },
+    "81": {
+      "name": "In C (2)",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "68": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "70": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 69,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "72": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 71,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 6,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 82,
+                        "text": "",
+                        "box_dx": 4.3333335,
+                        "box_dy": -4.5,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            1.8333334,
+                            -3.5
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "73": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "80": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 83,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 84,
+                      "onset": [
+                        4,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "B",
+                          "alter": -1,
+                          "octave": 4,
+                          "cents": -31
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 88,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.33333334,
+                            1.25
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 85,
+                      "onset": [
+                        8,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 86,
+                      "onset": [
+                        12,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "D",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 87,
+                      "onset": [
+                        16,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 89,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 68,
+          "track": 3
+        },
+        {
+          "part": 73,
+          "track": 8
+        }
+      ]
+    },
+    "100": {
+      "name": "Under C (2)",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "90": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "92": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 91,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 6
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "94": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 104,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 105,
+                        "text": "",
+                        "box_dx": 3.5,
+                        "box_dy": -2.8333335,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "95": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "99": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 109,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 113,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 110,
+                      "onset": [
+                        1,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 111,
+                      "onset": [
+                        2,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": -1,
+                          "octave": 4,
+                          "cents": 14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 115,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.25,
+                            1.75
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 112,
+                      "onset": [
+                        3,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 114,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 90,
+          "track": 3
+        },
+        {
+          "part": 95,
+          "track": 8
+        }
+      ]
+    },
+    "129": {
+      "name": "Over C (2)",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "117": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "119": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 118,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "121": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 130,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -16
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 137,
+                        "text": "",
+                        "box_dx": 1.5,
+                        "box_dy": -4.0833335,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.33333334,
+                            -1.75
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "122": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "128": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 133,
+                      "onset": [
+                        4,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "F",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 134,
+                      "onset": [
+                        8,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 135,
+                      "onset": [
+                        12,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "F",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 136,
+                      "onset": [
+                        16,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 5,
+                          "cents": -33
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 138,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 117,
+          "track": 3
+        },
+        {
+          "part": 122,
+          "track": 8
+        }
+      ]
+    },
+    "151": {
+      "name": "In C (3)",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "140": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "142": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 141,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "144": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 143,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 152,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "145": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "150": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 146,
+                      "onset": [
+                        4,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "B",
+                          "alter": 0,
+                          "octave": 4,
+                          "cents": -12
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 153,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 147,
+                      "onset": [
+                        8,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 148,
+                      "onset": [
+                        12,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "B",
+                          "alter": 0,
+                          "octave": 4,
+                          "cents": -12
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 154,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 149,
+                      "onset": [
+                        16,
+                        5
+                      ],
+                      "duration": [
+                        4,
+                        5
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 140,
+          "track": 3
+        },
+        {
+          "part": 145,
+          "track": 8
+        }
+      ]
+    },
+    "167": {
+      "name": "Under C (3)",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        4,
+        1
+      ],
+      "parts": {
+        "156": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "158": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 157,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "160": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 159,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 4,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 105,
+                        "text": "",
+                        "box_dx": 4.9166665,
+                        "box_dy": -2.4166667,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.33333334,
+                            3.1666667
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "161": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "166": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 163,
+                      "onset": [
+                        1,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 164,
+                      "onset": [
+                        2,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": -1,
+                          "octave": 4,
+                          "cents": 14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 115,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.25,
+                            1.75
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 165,
+                      "onset": [
+                        3,
+                        1
+                      ],
+                      "duration": [
+                        1,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": -1,
+                          "octave": 4,
+                          "cents": 15
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 114,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.16666667,
+                            3.0
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 156,
+          "track": 3
+        },
+        {
+          "part": 161,
+          "track": 8
+        }
+      ]
+    },
+    "178": {
+      "name": "Over C (fin)",
+      "meter_map": {
+        "points": [
+          {
+            "pos": [
+              0,
+              1
+            ],
+            "numerator": 4,
+            "denominator": 4
+          }
+        ]
+      },
+      "length": [
+        8,
+        1
+      ],
+      "parts": {
+        "168": {
+          "name": "Part 2",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Treble",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "170": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 169,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 5
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 189,
+                      "onset": [
+                        4,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "G",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              },
+              "172": {
+                "index": 1,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 171,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "A",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -16
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 19,
+                        "text": "",
+                        "box_dx": 3.5833333,
+                        "box_dy": -3.2500002,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [
+                          [
+                            0.16666667,
+                            -1.8333334
+                          ]
+                        ],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 190,
+                      "onset": [
+                        4,
+                        1
+                      ],
+                      "duration": [
+                        4,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "E",
+                          "alter": 0,
+                          "octave": 5,
+                          "cents": -14
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false,
+                      "cents_label": {
+                        "id": 191,
+                        "text": "",
+                        "box_dx": 0.0,
+                        "box_dy": -4.0,
+                        "font_size": 13.0,
+                        "bg": {
+                          "r": 0.0,
+                          "g": 0.0,
+                          "b": 0.0,
+                          "a": 0.0
+                        },
+                        "outline": {
+                          "r": 0.7,
+                          "g": 0.7,
+                          "b": 0.78,
+                          "a": 1.0
+                        },
+                        "text_color": {
+                          "r": 1.0,
+                          "g": 1.0,
+                          "b": 1.0,
+                          "a": 1.0
+                        },
+                        "outline_thickness": 0.0,
+                        "leader": true,
+                        "leader_points": [],
+                        "leader_color": null,
+                        "leader_thickness": null,
+                        "leader_tip": "Arrow"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "173": {
+          "name": "Part 3",
+          "kind": "Pitched",
+          "voice_count": 1,
+          "staff": {
+            "clef": "Bass",
+            "default_key": {
+              "fifths": 0
+            },
+            "voices": {
+              "177": {
+                "index": 0,
+                "elements": [
+                  {
+                    "Note": {
+                      "id": 180,
+                      "onset": [
+                        0,
+                        1
+                      ],
+                      "duration": [
+                        2,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "F",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 183,
+                      "onset": [
+                        2,
+                        1
+                      ],
+                      "duration": [
+                        2,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "F",
+                          "alter": 0,
+                          "octave": 3
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 185,
+                      "onset": [
+                        4,
+                        1
+                      ],
+                      "duration": [
+                        2,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 4
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  },
+                  {
+                    "Note": {
+                      "id": 186,
+                      "onset": [
+                        6,
+                        1
+                      ],
+                      "duration": [
+                        2,
+                        1
+                      ],
+                      "pitches": [
+                        {
+                          "step": "C",
+                          "alter": 0,
+                          "octave": 3
+                        }
+                      ],
+                      "tie_to_next": false,
+                      "gliss_to_next": false,
+                      "cut_prev": false
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "default_binding": [
+        {
+          "part": 168,
+          "track": 3
+        },
+        {
+          "part": 173,
+          "track": 8
+        }
+      ]
+    }
+  },
+  "arrangement": {
+    "placements": {
+      "7": {
+        "clip": 6,
+        "start": [
+          0,
+          1
+        ],
+        "bindings": []
+      },
+      "22": {
+        "clip": 6,
+        "start": [
+          0,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 9,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 11,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "38": {
+        "clip": 36,
+        "start": [
+          4,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 26,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 31,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "67": {
+        "clip": 49,
+        "start": [
+          8,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 39,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 44,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "101": {
+        "clip": 100,
+        "start": [
+          16,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 90,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 95,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "116": {
+        "clip": 81,
+        "start": [
+          12,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 68,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 73,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "139": {
+        "clip": 129,
+        "start": [
+          20,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 117,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 122,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "155": {
+        "clip": 151,
+        "start": [
+          24,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 140,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 145,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      },
+      "187": {
+        "clip": 178,
+        "start": [
+          28,
+          1
+        ],
+        "bindings": [
+          {
+            "part": 168,
+            "track": 3,
+            "transpose": 0
+          },
+          {
+            "part": 173,
+            "track": 8,
+            "transpose": 0
+          }
+        ]
+      }
+    }
+  },
+  "ids": {
+    "next": 192
+  }
+}
