@@ -953,6 +953,8 @@ impl App {
             ("1/4", MusicalDuration::quarters(1)),
             ("1/8", MusicalDuration::frac(1, 2)),
             ("1/16", MusicalDuration::frac(1, 4)),
+            ("1/32", MusicalDuration::frac(1, 8)),
+            ("1/64", MusicalDuration::frac(1, 16)),
         ];
         // "No grid" hides the grid lines; a division shows them and sets the
         // snap step (self.grid keeps driving cursor/arranger snapping).
