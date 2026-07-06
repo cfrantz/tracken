@@ -25,7 +25,7 @@ fn build() -> Composition {
         },
     );
     let inst: InstrumentId = c.ids.fresh();
-    c.instruments.insert(inst, Instrument { name: "Piano".into(), default_articulation: art, articulations: arts });
+    c.instruments.insert(inst, Instrument { name: "Piano".into(), transpose: 0, default_articulation: art, articulations: arts });
 
     // One single-channel track on MIDI channel 0.
     let track: TrackId = c.ids.fresh();
