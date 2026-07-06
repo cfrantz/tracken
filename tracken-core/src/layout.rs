@@ -12,12 +12,12 @@
 //! spacing, flags rather than beams, noteheads stacked for chords. Beaming and
 //! optical spacing are later polish.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_rational::Rational64;
 
 use crate::clip::{Clip, MeterMap};
-use crate::ids::NoteId;
+use crate::ids::{NoteId, PartId};
 use crate::note::{Dynamic, Element, Marking, Note};
 use crate::pitch::{Pitch, Step};
 use crate::smufl::Glyph;
@@ -449,7 +449,9 @@ fn boundary_inserts<'a>(
 /// [`Spacing`] for the whole clip (staves must stay column-aligned): the gutter
 /// grows to fit the widest key signature across staves, and measure boundaries
 /// with clef/key/meter changes get insert room shared by every staff.
-pub fn layout_clip(clip: &Clip, m: &FontMetrics, h_scale: f32) -> Layout {
+/// `hidden` names `(part, voice index)` pairs to omit from the layout (a display
+/// filter for dense staves; playback is unaffected — that goes through compile).
+pub fn layout_clip(clip: &Clip, m: &FontMetrics, h_scale: f32, hidden: &HashSet<(PartId, u8)>) -> Layout {
     let key_w = clip
         .parts
         .values()
@@ -462,8 +464,10 @@ pub fn layout_clip(clip: &Clip, m: &FontMetrics, h_scale: f32) -> Layout {
     };
     let mut staves = Vec::new();
     let mut width = 0.0f32;
-    for (i, part) in clip.parts.values().enumerate() {
-        let sl = layout_staff_in(&part.staff, clip.length, &clip.meter_map, m, &spacing);
+    for (i, (pid, part)) in clip.parts.iter().enumerate() {
+        let staff_hidden: HashSet<u8> =
+            hidden.iter().filter(|(p, _)| p == pid).map(|(_, v)| *v).collect();
+        let sl = layout_staff_in(&part.staff, clip.length, &clip.meter_map, m, &spacing, &staff_hidden);
         width = width.max(sl.width);
         staves.push(PlacedStaff { y_offset: i as f32 * (STAFF_HEIGHT + STAFF_GAP), staff: sl });
     }
@@ -478,11 +482,12 @@ pub fn layout_staff(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m:
         inserts: boundary_inserts(std::iter::once(staff), meter, length),
         quarter_width: QUARTER_WIDTH,
     };
-    layout_staff_in(staff, length, meter, m, &spacing)
+    layout_staff_in(staff, length, meter, m, &spacing, &HashSet::new())
 }
 
 /// Lay out a single staff (clef + all voices) over a clip of `length`.
-fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics, sp: &Spacing) -> StaffLayout {
+/// `hidden` names voice indices to omit (display filter; see [`layout_clip`]).
+fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: &FontMetrics, sp: &Spacing, hidden: &HashSet<u8>) -> StaffLayout {
     let mut glyphs = Vec::new();
     let mut stems = Vec::new();
     let mut ledgers = Vec::new();
@@ -534,11 +539,13 @@ fn layout_staff_in(staff: &Staff, length: MusicalDuration, meter: &MeterMap, m: 
         }
     }
 
+    // `voice_count` stays the full count so hiding a voice doesn't flip the
+    // remaining voices' stem directions (multi-voice up/down stays stable).
     let voice_count = staff.voices.len();
-    let mut voices: Vec<&Voice> = staff.voices.values().collect();
+    let mut voices: Vec<&Voice> = staff.voices.values().filter(|v| !hidden.contains(&v.index)).collect();
     voices.sort_by_key(|v| v.index);
 
-    let acc_plan = accidental_plan(staff, meter, length, &key_changes);
+    let acc_plan = accidental_plan(staff, meter, length, &key_changes, hidden);
 
     for v in &voices {
         for el in &v.elements {
@@ -1429,6 +1436,7 @@ fn accidental_plan(
     meter: &MeterMap,
     length: MusicalDuration,
     key_changes: &[(MusicalTime, KeySignature)],
+    hidden: &HashSet<u8>,
 ) -> HashMap<NoteId, Vec<Option<Glyph>>> {
     // Drums never draw accidentals: the spelled pitch is just a MIDI-key carrier.
     if staff.clef == Clef::Percussion {
@@ -1436,6 +1444,9 @@ fn accidental_plan(
     }
     let mut notes: Vec<(u8, &Note)> = Vec::new();
     for v in staff.voices.values() {
+        if hidden.contains(&v.index) {
+            continue;
+        }
         for el in &v.elements {
             if let Element::Note(n) = el {
                 notes.push((v.index, n));
@@ -1660,6 +1671,45 @@ mod tests {
         let v1 = sl.stems.iter().find(|s| s.voice == 1).unwrap();
         assert!(v0.y1 < v0.y0, "voice 0 stems up regardless of pitch");
         assert!(v1.y1 > v1.y0, "voice 1 stems down regardless of pitch");
+    }
+
+    #[test]
+    fn hidden_voice_is_omitted_from_layout() {
+        use crate::clip::{Part, PartKind};
+        use crate::ids::PartId;
+        let mut voices = IndexMap::new();
+        voices.insert(
+            VoiceId(0),
+            Voice { index: 0, elements: vec![Element::Note(Note::single(NoteId(1), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::G, 0, 5)))] },
+        );
+        voices.insert(
+            VoiceId(1),
+            Voice { index: 1, elements: vec![Element::Note(Note::single(NoteId(2), MusicalTime::quarters(0), MusicalDuration::quarters(1), p(Step::C, 0, 4)))] },
+        );
+        let staff = Staff { clef: Clef::Treble, voices, ..Default::default() };
+        let mut parts = IndexMap::new();
+        parts.insert(PartId(1), Part { name: "a".into(), kind: PartKind::Pitched, voice_count: 2, staff });
+        let clip = Clip {
+            name: "t".into(),
+            meter_map: MeterMap::default(),
+            length: MusicalDuration::quarters(1),
+            parts,
+            default_binding: vec![],
+        };
+
+        // Nothing hidden: both notes have hit rects.
+        let all = layout_clip(&clip, &FontMetrics::default(), 1.0, &HashSet::new());
+        let notes = |l: &Layout| -> Vec<u64> { l.staves[0].staff.hit_rects.iter().map(|h| h.note.0).collect() };
+        assert_eq!({ let mut v = notes(&all); v.sort(); v }, vec![1, 2]);
+
+        // Hiding voice 1 of part 1 drops only NoteId(2); voice 0's note stays.
+        let hidden: HashSet<(PartId, u8)> = [(PartId(1), 1)].into_iter().collect();
+        let some = layout_clip(&clip, &FontMetrics::default(), 1.0, &hidden);
+        assert_eq!(notes(&some), vec![1]);
+        // The hidden index scoped to a different part leaves this staff intact.
+        let other: HashSet<(PartId, u8)> = [(PartId(2), 1)].into_iter().collect();
+        let untouched = layout_clip(&clip, &FontMetrics::default(), 1.0, &other);
+        assert_eq!({ let mut v = notes(&untouched); v.sort(); v }, vec![1, 2]);
     }
 
     fn is_flag(g: Glyph) -> bool {
@@ -1949,7 +1999,7 @@ mod tests {
             parts,
             default_binding: vec![],
         };
-        let l = layout_clip(&clip, &FontMetrics::default(), 1.0);
+        let l = layout_clip(&clip, &FontMetrics::default(), 1.0, &HashSet::new());
         // 4 flats: gutter = 6.0 + 4*KEY_ACC_W + pad
         assert_eq!(l.spacing.gutter, 6.0 + 4.0 * KEY_ACC_W + KEY_SIG_PAD);
         // the initial time signature stays aligned across both staves
@@ -2162,8 +2212,8 @@ mod tests {
         };
 
         let m = FontMetrics::default();
-        let l1 = layout_clip(&clip, &m, 1.0);
-        let l2 = layout_clip(&clip, &m, 2.0);
+        let l1 = layout_clip(&clip, &m, 1.0, &HashSet::new());
+        let l2 = layout_clip(&clip, &m, 2.0, &HashSet::new());
 
         // Compare note positions. Let's find notehead glyphs.
         let noteheads1: Vec<&GlyphInstance> = l1.staves[0].staff.glyphs.iter()

@@ -7,7 +7,7 @@
 //! active voice, on a VPG they auto-distribute across member voices. Editing verbs
 //! (transpose, navigate, set-duration, delete) and undo/redo round it out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use imgui::Key;
@@ -266,6 +266,9 @@ pub struct App {
     cursor: MusicalTime,
     active_part: PartId,
     active_voice: u8,
+    /// `(part, voice index)` pairs hidden from the notation (display only —
+    /// playback still includes them). Toggled from the voice buttons.
+    hidden_voices: HashSet<(PartId, u8)>,
     duration: MusicalDuration,
     dots: u8,
     tuplet: Option<(u32, u32)>,
@@ -337,7 +340,7 @@ impl App {
         let clip = *comp.clips.keys().next().unwrap();
         let active_part = *comp.clips[&clip].parts.keys().next().unwrap();
         let rename_buf = comp.clips[&clip].name.clone();
-        let layout = layout_clip(&comp.clips[&clip], &metrics, 1.0);
+        let layout = layout_clip(&comp.clips[&clip], &metrics, 1.0, &HashSet::new());
 
         let mut app = App {
             comp,
@@ -359,6 +362,7 @@ impl App {
             cursor: MusicalTime::ZERO,
             active_part,
             active_voice: 0,
+            hidden_voices: HashSet::new(),
             duration: MusicalDuration::quarters(1),
             dots: 0,
             tuplet: None,
@@ -680,7 +684,7 @@ impl App {
             }
         }
         if let Some(clip) = self.comp.clips.get(&self.clip) {
-            self.layout = layout_clip(clip, &self.metrics, self.h_spacing);
+            self.layout = layout_clip(clip, &self.metrics, self.h_spacing, &self.hidden_voices);
         }
         self.open_clips = self.comp.clips.keys().copied().collect();
         // Every clip gets a tab, but the first stays selected (AUTO_SELECT_NEW_TABS
@@ -711,7 +715,7 @@ impl App {
         // mid-playback cuts every sounding note (follow-mode switches tabs
         // while the arrangement plays).
         if let Some(clip) = self.comp.clips.get(&self.clip) {
-            self.layout = layout_clip(clip, &self.metrics, self.h_spacing);
+            self.layout = layout_clip(clip, &self.metrics, self.h_spacing, &self.hidden_voices);
         }
         if self.play_scope == PlayScope::Fragment {
             if let Some(e) = &self.engine {
@@ -984,14 +988,28 @@ impl App {
             self.recompute();
         }
 
-        // Active voice selector (voices of the active part).
+        // Active voice selector (voices of the active part). Left-click selects;
+        // right-click toggles hiding the voice from the notation.
         ui.text("Voice:");
         for idx in self.voice_indices() {
             ui.same_line();
             let col = self.voice_color(idx);
-            if voice_button(ui, format!("V{idx}"), col, self.active_voice == idx) {
+            let hidden = self.hidden_voices.contains(&(self.active_part, idx));
+            if voice_button(ui, format!("V{idx}"), col, self.active_voice == idx, hidden) {
                 self.active_voice = idx;
             }
+            if ui.is_item_hovered() {
+                ui.tooltip_text(if hidden { "hidden — right-click to show" } else { "right-click to hide" });
+            }
+            let popup_id = format!("voicectx{idx}");
+            if ui.is_item_clicked_with_button(imgui::MouseButton::Right) {
+                ui.open_popup(&popup_id);
+            }
+            ui.popup(&popup_id, || {
+                if ui.menu_item(if hidden { "Show voice" } else { "Hide voice" }) {
+                    self.toggle_voice_hidden(idx);
+                }
+            });
         }
         if !self.active_part_is_percussion() {
             ui.same_line();
@@ -2049,6 +2067,26 @@ impl App {
                 v
             })
             .unwrap_or_default()
+    }
+
+    /// Toggle hiding voice `idx` of the active part from the notation. When
+    /// hiding the active voice, move entry to the lowest still-visible voice so
+    /// new notes don't land in an invisible voice.
+    fn toggle_voice_hidden(&mut self, idx: u8) {
+        let key = (self.active_part, idx);
+        if !self.hidden_voices.remove(&key) {
+            self.hidden_voices.insert(key);
+            if self.active_voice == idx {
+                if let Some(v) = self
+                    .voice_indices()
+                    .into_iter()
+                    .find(|v| !self.hidden_voices.contains(&(self.active_part, *v)))
+                {
+                    self.active_voice = v;
+                }
+            }
+        }
+        self.recompute();
     }
 
     fn voice_id_for_index(&self, idx: u8) -> Option<VoiceId> {
@@ -3766,7 +3804,7 @@ impl App {
 
     fn recompute(&mut self) {
         if let Some(clip) = self.comp.clips.get(&self.clip) {
-            self.layout = layout_clip(clip, &self.metrics, self.h_spacing);
+            self.layout = layout_clip(clip, &self.metrics, self.h_spacing, &self.hidden_voices);
         }
         if let Some(e) = &self.engine {
             let perf = match self.play_scope {
@@ -4248,12 +4286,15 @@ fn selected_image_button(ui: &imgui::Ui, id: impl AsRef<str>, texture_id: imgui:
 
 /// A button tinted with `color`: dimmed when unselected, full/brightened when
 /// selected. Text flips to dark on light fills so labels stay legible.
-fn voice_button(ui: &imgui::Ui, label: impl AsRef<str>, color: [f32; 4], selected: bool) -> bool {
+fn voice_button(ui: &imgui::Ui, label: impl AsRef<str>, color: [f32; 4], selected: bool, hidden: bool) -> bool {
     let scale = |f: f32| {
         let c = |x: f32| (x * f).min(1.0);
         [c(color[0]), c(color[1]), c(color[2]), 1.0]
     };
-    let (base, hover, active) = if selected {
+    let (base, hover, active) = if hidden {
+        // Darkened to signal the voice is hidden from the notation.
+        (scale(0.15), scale(0.24), scale(0.3))
+    } else if selected {
         (scale(1.0), scale(1.2), scale(0.85))
     } else {
         (scale(0.42), scale(0.6), scale(0.8))
