@@ -130,6 +130,49 @@ pub fn diatonic_upper(p: Pitch, key: crate::staff::KeySignature) -> Pitch {
     }
 }
 
+/// The enharmonic spellings of `midi` to cycle through, octave-adjusted so each
+/// has `midi() == midi`, ordered `(|alter|, step index)` — simplest first. Uses
+/// only single-accidental/natural spellings (`|alter| <= 1`) when at least two
+/// exist, so respell is a clean toggle for accidentals; the D/G/A naturals have
+/// no such neighbor, so they fall back to `|alter| <= 2` (e.g. `D <-> C## <-> Ebb`).
+fn enharmonic_spellings(midi: i32) -> Vec<Pitch> {
+    let collect = |max_alter: i32| {
+        let mut out = Vec::new();
+        for step in [Step::C, Step::D, Step::E, Step::F, Step::G, Step::A, Step::B] {
+            // octave whose natural for `step` sits nearest `midi`
+            let octave = ((midi - step.semitone()) as f32 / 12.0).round() as i32 - 1;
+            let natural = (octave + 1) * 12 + step.semitone();
+            let alter = midi - natural;
+            if alter.abs() <= max_alter {
+                out.push(Pitch::new(step, alter as i8, octave as i8));
+            }
+        }
+        out.sort_by_key(|p| (p.alter.unsigned_abs(), p.step.index()));
+        out
+    };
+    let simple = collect(1);
+    if simple.len() >= 2 {
+        simple
+    } else {
+        collect(2)
+    }
+}
+
+/// The next enharmonic spelling of `p` (same `midi()`, `cents` preserved),
+/// cycling through the `|alter| <= 2` equivalents. A pitch outside that set
+/// (e.g. a triple accidental) normalizes to the simplest spelling.
+pub fn respell(p: Pitch) -> Pitch {
+    let opts = enharmonic_spellings(p.midi());
+    let next = match opts
+        .iter()
+        .position(|q| q.step == p.step && q.alter == p.alter && q.octave == p.octave)
+    {
+        Some(i) => opts[(i + 1) % opts.len()],
+        None => opts[0],
+    };
+    Pitch { cents: p.cents, ..next }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +220,67 @@ mod tests {
         assert_eq!(g4.alter, 0);
         assert_eq!(g4.octave, 4);
         assert_eq!(g4.midi(), 67);
+    }
+
+    #[test]
+    fn respell_black_key_toggles_common_pair() {
+        let cs4 = Pitch::new(Step::C, 1, 4); // midi 61
+        assert_eq!(cs4.midi(), 61);
+
+        // C# and Db are both single-accidental, so respell is a clean toggle —
+        // no double-sharp B## in the cycle.
+        let db4 = respell(cs4);
+        assert_eq!((db4.step, db4.alter, db4.octave), (Step::D, -1, 4));
+        assert_eq!(db4.midi(), 61);
+        assert_eq!(respell(db4), cs4);
+    }
+
+    #[test]
+    fn respell_c_natural_toggles_with_b_sharp() {
+        // C natural's only single-accidental neighbor is B#; no Dbb in the cycle.
+        let c4 = Pitch::new(Step::C, 0, 4); // midi 60
+        let bs3 = respell(c4);
+        assert_eq!((bs3.step, bs3.alter, bs3.octave), (Step::B, 1, 3));
+        assert_eq!(respell(bs3), c4);
+        for p in [c4, bs3] {
+            assert_eq!(p.midi(), 60);
+        }
+    }
+
+    #[test]
+    fn respell_d_natural_uses_double_accidentals() {
+        // D/G/A naturals have no single-accidental neighbor, so the cycle falls
+        // back to double accidentals: D -> C## -> Ebb -> D.
+        let d4 = Pitch::new(Step::D, 0, 4); // midi 62
+        let css4 = respell(d4);
+        assert_eq!((css4.step, css4.alter, css4.octave), (Step::C, 2, 4));
+        let ebb4 = respell(css4);
+        assert_eq!((ebb4.step, ebb4.alter, ebb4.octave), (Step::E, -2, 4));
+        assert_eq!(respell(ebb4), d4);
+        for p in [d4, css4, ebb4] {
+            assert_eq!(p.midi(), 62);
+        }
+    }
+
+    #[test]
+    fn respell_across_octave_boundary() {
+        let b4 = Pitch::new(Step::B, 0, 4); // midi 71
+        let cb5 = respell(b4);
+        assert_eq!((cb5.step, cb5.alter, cb5.octave), (Step::C, -1, 5));
+        assert_eq!(cb5.midi(), 71);
+
+        let e4 = Pitch::new(Step::E, 0, 4); // midi 64
+        let fb4 = respell(e4);
+        assert_eq!((fb4.step, fb4.alter, fb4.octave), (Step::F, -1, 4));
+        assert_eq!(fb4.midi(), 64);
+    }
+
+    #[test]
+    fn respell_preserves_cents() {
+        let mut cs4 = Pitch::new(Step::C, 1, 4);
+        cs4.cents = Some(-14);
+        let db4 = respell(cs4);
+        assert_eq!(db4.step, Step::D);
+        assert_eq!(db4.cents, Some(-14));
     }
 }
